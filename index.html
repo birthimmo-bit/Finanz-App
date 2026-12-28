@@ -439,7 +439,7 @@ const today = () => new Date().toLocaleDateString('sv');
 const ymNow = () => today().slice(0, 7);
 const addM = (ym, k) => { let y = +ym.slice(0, 4), m = +ym.slice(5, 7) - 1 + k; y += Math.floor(m / 12); m = ((m % 12) + 12) % 12; return y + '-' + String(m + 1).padStart(2, '0'); };
 const fmtStamp = iso => { if (!iso) return ''; const d = new Date(iso); return d.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: '2-digit' }) + ', ' + d.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }); };
-const APPV = 'v9';
+const APPV = 'v10';
 const ACC_COLORS = ['#ff4f00', '#1240e0', '#0f9d6b', '#b23bd1', '#e0a100', '#00a3c4', '#d1355b', '#5b6b7f'];
 
 const DEFAULT_CATS = [
@@ -448,7 +448,7 @@ const DEFAULT_CATS = [
   ['shopping', 'Shopping', 'out', '#b23bd1'], ['mobil', 'Mobilität', 'out', '#00a3c4'], ['abos', 'Abos & Medien', 'out', '#d1355b'], ['versich', 'Versicherungen', 'out', '#5b6b7f'],
   ['gesund', 'Gesundheit', 'out', '#7a5cff'], ['freizeit', 'Freizeit & Sport', 'out', '#2a9d8f'], ['reisen', 'Reisen', 'out', '#f4a261'], ['bildung', 'Bildung', 'out', '#264653'],
   ['bargeld', 'Bargeld', 'out', '#8d8d8d'], ['gebuehren', 'Gebühren, Beiträge & Steuern', 'out', '#a0522d'], ['sonstiges', 'Sonstiges', 'out', '#b9bcc2'],
-  ['invest', 'Investieren & Sparen', 'save', '#111214'], ['umbuchung', 'Umbuchung (eigene Konten)', 'transfer', '#c9ccd1']
+  ['invest', 'Investieren & Sparen', 'save', '#111214'], ['umbuchung', 'Umbuchung (eigene Konten)', 'transfer', '#c9ccd1'], ['mitinhaber', 'Einlage/Entnahme Mitinhaber', 'transfer', '#9aa5b1']
 ].map(([id, name, kind, color]) => ({ id, name, kind, color }));
 
 const DEFAULT_RULES = [
@@ -481,7 +481,8 @@ let dirty = 0;
 const UI = { tab: 'home', mode: 'month', month: ymNow(), year: ymNow().slice(0, 4), acct: 'all', q: '', cat: '', edit: null, pending: [], always: true };
 const DRAFT = 'finanzen.mobil.entwurf';
 function saveDraft() { try { localStorage.setItem(DRAFT, JSON.stringify({ D, dirty })); } catch (e) { } }
-function loadDraft() { try { const x = JSON.parse(localStorage.getItem(DRAFT) || 'null'); if (x && x.D) { D = Object.assign(blank(), x.D); dirty = x.dirty || 0; return true; } } catch (e) { } return false; }
+function ensureCats() { for (const c of DEFAULT_CATS) if (!D.settings.cats.some(x => x.id === c.id)) D.settings.cats.push(Object.assign({}, c)); }
+function loadDraft() { try { const x = JSON.parse(localStorage.getItem(DRAFT) || 'null'); if (x && x.D) { D = Object.assign(blank(), x.D); dirty = x.dirty || 0; ensureCats(); return true; } } catch (e) { } return false; }
 function touch(n = 1) { dirty += n; saveDraft(); render(); }
 
 const cats = () => D.settings.cats;
@@ -546,6 +547,8 @@ function autoCat(t) {
     const mine = D.accounts[t.acc];
     if (a.bank && a.bank.length > 3 && (!mine || mine.bank !== a.bank) && hay.includes(a.bank.toLowerCase())) return 'umbuchung';
   }
+  const co = (D.accounts[t.acc]?.coOwners || []).map(s => s.trim().toLowerCase()).filter(s => s.length > 3);
+  if (co.some(n => hay.includes(n))) return 'mitinhaber';
   const own = (D.settings.ownNames || []).map(s => s.trim().toLowerCase()).filter(s => s.length > 3);
   if (own.some(n => hay.includes(n)) && /überweisung|gutschr|dauerauftrag|transfer|umbuchung/i.test((t.type || '') + ' ' + (t.text || ''))) return 'umbuchung';
   for (const r of DEFAULT_RULES) {
@@ -591,9 +594,10 @@ function inScope(t) {
   if (UI.mode === 'year') return t.date.startsWith(UI.year);
   return true;
 }
+const shareOf = acc => { const s = D.accounts[acc]?.share; return s == null || s === '' ? 1 : Math.max(0, Math.min(100, +s)) / 100; };
 function sums(txs) {
   const r = { inc: 0, exp: 0, save: 0, byCat: {} };
-  for (const t of txs) { const c = catById(t.cat); r.byCat[c.id] = (r.byCat[c.id] || 0) + t.amount; if (c.kind === 'in') r.inc += t.amount; else if (c.kind === 'out') r.exp -= t.amount; else if (c.kind === 'save') r.save -= t.amount; }
+  for (const t of txs) { const c = catById(t.cat), a = t.amount * shareOf(t.acc); r.byCat[c.id] = (r.byCat[c.id] || 0) + a; if (c.kind === 'in') r.inc += a; else if (c.kind === 'out') r.exp -= a; else if (c.kind === 'save') r.save -= a; }
   r.net = r.inc - r.exp; r.rate = r.inc > 0 ? r.net / r.inc : null; return r;
 }
 /* ===== Reisen ===== */
@@ -701,7 +705,7 @@ function vHome(v) {
     <div class="row tiny mute" style="margin-top:8px"><span><span class="dot" style="background:var(--in)"></span> Einnahmen</span><span><span class="dot" style="background:var(--out)"></span> Ausgaben</span></div>
   </section>
 
-  <section class="sec"><h2 style="font-size:18px;margin:0 4px 10px">Konten</h2><div class="accs">${accs.map(a => { const b = curBal(a.id); return `<div class="card" style="--c:${esc(a.color)}"><div class="small mute" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(a.name)}</div><div class="num" style="font-size:24px;font-weight:500;margin:4px 0">${b ? eur(b.v) : '–'}</div><div class="tiny mute">${b ? 'Stand ' + fmtDate(b.d) : 'kein Saldo im Auszug'}</div></div>`; }).join('')}</div></section>`;
+  <section class="sec"><div class="row" style="justify-content:space-between;margin:0 4px 10px"><h2 style="font-size:18px">Konten</h2><span class="small">Dein Vermögen <b class="num">${eur0(accs.reduce((x, a) => x + (curBal(a.id)?.v || 0) * shareOf(a.id), 0))}</b></span></div><div class="accs">${accs.map(a => { const b = curBal(a.id), sh = shareOf(a.id); return `<div class="card" style="--c:${esc(a.color)}"><div class="small mute" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${sh < 1 ? '👥 ' : ''}${esc(a.name)}</div><div class="num" style="font-size:24px;font-weight:500;margin:4px 0">${b ? eur(b.v) : '–'}</div>${b && sh < 1 ? `<div class="small">dein Anteil (${Math.round(sh * 100)} %): <b class="num">${eur(b.v * sh)}</b></div>` : ''}<div class="tiny mute">${b ? 'Stand ' + fmtDate(b.d) : 'kein Saldo im Auszug'}</div></div>`; }).join('')}</div></section>`;
 }
 
 function txRow(t) {
@@ -794,6 +798,9 @@ function vMore(v) {
   <section class="card sec"><h2>Konten</h2>${accs.length ? accs.map(a => `<div class="list"><div class="it" style="display:block">
       <div class="row" style="flex-wrap:nowrap"><input type="color" value="${esc(a.color)}" data-accf="color" data-id="${esc(a.id)}" aria-label="Farbe" style="width:46px;padding:3px;flex:none"><input id="an-${esc(a.id)}" value="${esc(a.name)}" data-accf="name" data-id="${esc(a.id)}" aria-label="Kontoname"></div>
       <input id="ai-${esc(a.id)}" value="${esc(a.iban || '')}" data-accf="iban" data-id="${esc(a.id)}" placeholder="IBAN (optional)" aria-label="IBAN" style="margin-top:8px" autocomplete="off">
+      <label class="switch"><input type="checkbox" data-joint="${esc(a.id)}" ${shareOf(a.id) < 1 || (a.coOwners || []).length ? 'checked' : ''}> Gemeinschaftskonto</label>
+      ${shareOf(a.id) < 1 || (a.coOwners || []).length ? `<div class="row" style="flex-wrap:nowrap"><label class="field" style="flex:1"><span>Dein Anteil in %</span><input id="as-${esc(a.id)}" inputmode="numeric" value="${Math.round(shareOf(a.id) * 100)}" data-accf="share" data-id="${esc(a.id)}"></label><label class="field" style="flex:2"><span>Mitinhaber (Name wie im Auszug)</span><input id="ac-${esc(a.id)}" value="${esc((a.coOwners || []).join(', '))}" data-accf="coOwners" data-id="${esc(a.id)}" placeholder="z. B. Marvin Birth"></label></div>
+      <div class="tiny mute">Einzahlungen und Entnahmen der Mitinhaber zählen nicht als deine Einnahmen oder Ausgaben. Kontostand, Einnahmen und Ausgaben dieses Kontos zählen nur zu deinem Anteil.</div>` : ''}
       <div class="row tiny mute" style="justify-content:space-between;margin-top:6px"><span>${Object.values(D.tx).filter(t => t.acc === a.id).length} Buchungen</span><button class="ghost tiny" data-act="delAcc" data-id="${esc(a.id)}" style="min-height:34px">Konto löschen</button></div></div></div>`).join('') : '<p class="mute small">Konten werden beim ersten Import angelegt.</p>'}</section>
   <section class="card sec"><h2>Eigene Namen</h2><p class="small mute" style="margin:0 0 10px">Überweisungen von oder an diese Namen gelten als Umbuchung. Mehrere mit Komma trennen.</p>
     <input id="own" value="${esc((D.settings.ownNames || []).join(', '))}" placeholder="Vorname Nachname, …"><button data-act="saveOwn" style="margin-top:8px;width:100%">Übernehmen</button></section>
@@ -1002,7 +1009,7 @@ async function saveExcel() {
     ms.slice().reverse().forEach(m => { const s = per[ms.indexOf(m)]; rows.push([mLong(m), r2(s.inc), r2(s.exp), r2(s.save), r2(s.net), s.rate == null || s.rate < -1 ? '' : Math.round(s.rate * 1000) / 1000]); });
     const T = sums(txs); rows.push(['Gesamt', r2(T.inc), r2(T.exp), r2(T.save), r2(T.net), T.rate == null ? '' : Math.round(T.rate * 1000) / 1000]);
     const top = 3;
-    const all = [['Finanzen'], ['Stand ' + fmtStamp(stamp) + ' · ' + txs.length + ' Buchungen · ' + accList().length + ' Konten'], [], ...rows, [], ['Konto', 'Bank', 'Kontostand', 'Stand vom'], ...accList().map(a => { const b = curBal(a.id); return [a.name, a.bank || '', b ? b.v : '', b ? fmtDate(b.d) : '']; })];
+    const all = [['Finanzen'], ['Stand ' + fmtStamp(stamp) + ' · ' + txs.length + ' Buchungen · ' + accList().length + ' Konten'], [], ...rows, [], ['Konto', 'Bank', 'Kontostand', 'Stand vom', 'Dein Anteil', 'Anteil %'], ...accList().map(a => { const b = curBal(a.id); return [a.name, a.bank || '', b ? b.v : '', b ? fmtDate(b.d) : '', b ? Math.round(b.v * shareOf(a.id) * 100) / 100 : '', Math.round(shareOf(a.id) * 100) / 100]; }), ['Dein Vermögen', '', '', '', Math.round(accList().reduce((x, a) => x + (curBal(a.id)?.v || 0) * shareOf(a.id), 0) * 100) / 100, '']];
     const ws = X.utils.aoa_to_sheet(all);
     ws['!cols'] = [{ wch: 32 }, { wch: 20 }, { wch: 15 }, { wch: 20 }, { wch: 15 }, { wch: 12 }];
     ws['!merges'] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: 5 } }, { s: { r: 1, c: 0 }, e: { r: 1, c: 5 } }];
@@ -1026,8 +1033,9 @@ async function saveExcel() {
       }
     }
     const kr = top + rows.length + 1;
-    for (let c = 0; c < 4; c++) put(ws, kr, c, all[kr][c], HEAD);
-    accList().forEach((a, i) => { for (let c = 0; c < 4; c++) { const st = JSON.parse(JSON.stringify(BASE)); if (c === 0) { st.border = { left: { style: 'thick', color: { rgb: String(a.color).replace('#', '').toUpperCase() } }, bottom: thin }; st.font.bold = true; } if (c === 2) { st.numFmt = MONEY; st.alignment = { horizontal: 'right' }; } const cl = put(ws, kr + 1 + i, c, all[kr + 1 + i][c], st); if (st.numFmt) cl.z = st.numFmt; } });
+    for (let c = 0; c < 6; c++) put(ws, kr, c, all[kr][c], HEAD);
+    accList().forEach((a, i) => { for (let c = 0; c < 6; c++) { const st = JSON.parse(JSON.stringify(BASE)); if (c === 0) { st.border = { left: { style: 'thick', color: { rgb: String(a.color).replace('#', '').toUpperCase() } }, bottom: thin }; st.font.bold = true; } if (c === 2 || c === 4) { st.numFmt = MONEY; st.alignment = { horizontal: 'right' }; } if (c === 5) { st.numFmt = '0%'; st.alignment = { horizontal: 'right' }; } const cl = put(ws, kr + 1 + i, c, all[kr + 1 + i][c], st); if (st.numFmt) cl.z = st.numFmt; } });
+    { const rr = kr + 1 + accList().length; for (let c = 0; c < 6; c++) { const st = { font: { bold: true, name: 'Calibri', sz: 12, color: { rgb: 'FFFFFF' } }, fill: solid('FF4F00') }; if (c === 4) { st.numFmt = MONEY; st.alignment = { horizontal: 'right' }; } const cl = put(ws, rr, c, all[rr][c], st); if (st.numFmt) cl.z = st.numFmt; } }
     X.utils.book_append_sheet(wb, ws, 'Übersicht');
   }
 
@@ -1066,7 +1074,7 @@ async function saveExcel() {
     allTx().forEach((t, i) => { const c = catById(t.cat); put(ws, i + 1, 4, c.name, { fill: solid(tint(c.color, 0.72)), font: { name: 'Calibri', sz: 11, color: { rgb: '111214' } } }); const a = D.accounts[t.acc]; if (a) put(ws, i + 1, 1, a.name, { border: { left: { style: 'thick', color: { rgb: String(a.color).replace('#', '').toUpperCase() } }, bottom: thin } }); if (t.amount > 0) put(ws, i + 1, 3, t.amount, { font: { name: 'Calibri', sz: 11, color: { rgb: '0F8A54' }, bold: true } }); });
     X.utils.book_append_sheet(wb, ws, 'Buchungen');
   }
-  X.utils.book_append_sheet(wb, sh([['KontoID', 'Name', 'Bank', 'IBAN', 'Farbe', 'Kontostand', 'Stand vom'], ...accList().map(a => { const b = curBal(a.id); return [a.id, a.name, a.bank || '', a.iban || '', a.color, b ? b.v : '', b ? fmtDate(b.d) : '']; })], [12, 30, 24, 26, 10, 14, 12], [5]), 'Konten');
+  X.utils.book_append_sheet(wb, sh([['KontoID', 'Name', 'Bank', 'IBAN', 'Farbe', 'Kontostand', 'Stand vom', 'Anteil %', 'Mitinhaber'], ...accList().map(a => { const b = curBal(a.id); return [a.id, a.name, a.bank || '', a.iban || '', a.color, b ? b.v : '', b ? fmtDate(b.d) : '', Math.round(shareOf(a.id) * 100), (a.coOwners || []).join(', ')]; })], [12, 30, 24, 26, 10, 14, 12, 10, 24], [5]), 'Konten');
   X.utils.book_append_sheet(wb, sh([['KontoID', 'Datum', 'Saldo', 'Typ'], ...D.balances.map(b => [b.acc, fmtDate(b.date), b.value, b.end ? 'Ende' : 'Anfang'])], [12, 12, 14, 8], [2]), 'Salden');
   X.utils.book_append_sheet(wb, sh([['KategorieID', 'Name', 'Art', 'Farbe'], ...cats().map(c => [c.id, c.name, c.kind, c.color])], [14, 30, 10, 10]), 'Kategorien');
   X.utils.book_append_sheet(wb, sh([['Suchbegriff', 'IBAN', 'KategorieID', 'Kategorie'], ...(D.settings.rules || []).map(r => [r.k || '', r.iban || '', r.c, catById(r.c).name])], [24, 26, 14, 26]), 'Regeln');
@@ -1097,7 +1105,7 @@ async function openExcel(file) {
     const isoD = s => { if (typeof s === 'number') { const d = X.SSF.parse_date_code(s); return d.y + '-' + String(d.m).padStart(2, '0') + '-' + String(d.d).padStart(2, '0'); } const m = String(s).match(/(\d{2})\.(\d{2})\.(\d{4})/); return m ? `${m[3]}-${m[2]}-${m[1]}` : String(s).slice(0, 10); };
     const cs = rows('Kategorien'); if (cs.length) nd.settings.cats = cs.map(r => ({ id: String(r.KategorieID), name: String(r.Name), kind: String(r.Art), color: String(r.Farbe), custom: !DEFAULT_CATS.some(d => d.id === String(r.KategorieID)) }));
     for (const c of DEFAULT_CATS) if (!nd.settings.cats.some(x => x.id === c.id)) nd.settings.cats.push(Object.assign({}, c));
-    rows('Konten').forEach((r, i) => nd.accounts[r.KontoID] = { id: String(r.KontoID), name: String(r.Name), bank: String(r.Bank || ''), iban: String(r.IBAN || ''), color: String(r.Farbe || ACC_COLORS[i % 8]), order: i });
+    rows('Konten').forEach((r, i) => { const a = { id: String(r.KontoID), name: String(r.Name), bank: String(r.Bank || ''), iban: String(r.IBAN || ''), color: String(r.Farbe || ACC_COLORS[i % 8]), order: i, coOwners: String(r.Mitinhaber || '').split(',').map(s => s.trim()).filter(Boolean) }; if (r['Anteil %'] !== '' && r['Anteil %'] != null && +r['Anteil %'] !== 100) a.share = +r['Anteil %']; nd.accounts[a.id] = a; });
     for (const r of rows('Buchungen')) { if (!r.ID) continue; const t = { id: String(r.ID), acc: String(r.KontoID), date: isoD(r.Datum), type: String(r.Art || ''), payee: String(r['Empfänger'] || ''), text: String(r.Verwendungszweck || ''), amount: Number(r.Betrag) || 0, cat: String(r.KategorieID || ''), manual: r['Von Hand'] === 'ja', note: String(r.Notiz || ''), link: '', trip: String(r.ReiseID || '') }; if (r.Saldo !== '' && r.Saldo != null) t.saldo = Number(r.Saldo); nd.tx[t.id] = t; }
     nd.balances = rows('Salden').map(r => ({ acc: String(r.KontoID), date: isoD(r.Datum), value: Number(r.Saldo), end: r.Typ === 'Ende' }));
     nd.settings.rules = rows('Regeln').map(r => ({ k: String(r.Suchbegriff || '') || undefined, iban: String(r.IBAN || '') || undefined, c: String(r.KategorieID) })).filter(r => r.k || r.iban);
@@ -1212,7 +1220,11 @@ document.addEventListener('change', e => {
   if (t.id === 'keepPdf') { D.settings.keepPdf = t.checked; saveDraft(); toast(t.checked ? 'Neue Auszüge werden aufbewahrt' : 'Neue Auszüge werden nicht mehr aufbewahrt'); }
   if (t.id === 'nC') { $('#rateRow').hidden = t.value === 'EUR'; if (t.value !== 'EUR') loadRate(t.value); }
   if (t.dataset.pend) { const r = UI.pending[+t.dataset.i]; r[t.dataset.pend] = t.value; if (t.dataset.pend === 'acc') importSheet(); }
-  if (t.dataset.accf) { const a = D.accounts[t.dataset.id]; if (!a) return; const v = t.dataset.accf === 'iban' ? t.value.replace(/\s/g, '').toUpperCase() : t.value.trim(); if (!v && t.dataset.accf === 'name') return; if (a[t.dataset.accf] !== v) { a[t.dataset.accf] = v; if (t.dataset.accf === 'iban') reapply(); touch(); } }
+  if (t.dataset.joint) { const a = D.accounts[t.dataset.joint]; if (!a) return; if (t.checked) { a.share = 50; a.coOwners = a.coOwners || []; } else { delete a.share; a.coOwners = []; } reapply(); touch(); toast(t.checked ? 'Gemeinschaftskonto: Anteil 50 % – trag noch den Mitinhaber ein' : 'Kein Gemeinschaftskonto mehr'); return; }
+  if (t.dataset.accf) { const a = D.accounts[t.dataset.id]; if (!a) return; const f = t.dataset.accf; let v = f === 'iban' ? t.value.replace(/\s/g, '').toUpperCase() : t.value.trim(); if (!v && f === 'name') return;
+    if (f === 'share') { v = Math.max(0, Math.min(100, parseFloat(v.replace(',', '.')) || 0)); }
+    if (f === 'coOwners') { v = v.split(',').map(s => s.trim()).filter(Boolean); }
+    if (JSON.stringify(a[f]) !== JSON.stringify(v)) { a[f] = v; if (f === 'iban' || f === 'coOwners') { const n = reapply(); if (f === 'coOwners' && n) toast(n + (n === 1 ? ' Buchung' : ' Buchungen') + ' als Einlage/Entnahme des Mitinhabers erkannt'); } touch(); } }
 });
 let rT; document.addEventListener('input', e => { if (e.target.id === 'rK') { clearTimeout(rT); rT = setTimeout(() => { const raw = e.target.value.trim().toLowerCase(), el = $('#rPrev'); if (!el) return; if (!raw) { el.textContent = ''; return; } const ibx = raw.replace(/\s/g, '').toUpperCase(); const n = Object.values(D.tx).filter(t => ((t.payee || '') + ' ' + (t.text || '')).toLowerCase().includes(raw) || (ibx.length > 8 && cpIban(t) === ibx)).length; el.textContent = n ? `Passt auf ${n} vorhandene Buchung${n === 1 ? '' : 'en'}` : 'Passt noch auf keine Buchung'; }, 200); } });
 let qT; document.addEventListener('input', e => { if (e.target.id === 'q') { UI.q = e.target.value; clearTimeout(qT); qT = setTimeout(() => { const p = e.target.selectionStart; render(); const q = $('#q'); if (q) { q.focus(); try { q.setSelectionRange(p, p); } catch (x) { } } }, 250); } });
