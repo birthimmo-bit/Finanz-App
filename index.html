@@ -293,18 +293,20 @@ input,select{border:1px solid var(--line);background:var(--card);border-radius:1
     }
     const FOOT = /Trade Republic Bank GmbH|Brunnenstra(ß|ss)e|10119 Berlin|Geschäftsführer|Andreas Torner|Gernot Mittendorfer|Christian Hecker|Thomas Pischke|Erstellt am|Sitz der Gesellschaft|Umsatzsteuer-ID|HRB \d+/i;
     let on = false, cur = null, dateX = 74, blocks = [];
+    const diag = { headers: 0, starts: 0, unknownDate: {}, noMonth: 0, noAmt: 0, months: {}, dateX: [] };
     const close = () => { if (cur) { blocks.push(cur); cur = null; } };
     const DAY = /^(\d{1,2})\.?(?:\s+([A-Za-zÄäÖöÜü]{3,8})\.?)?(?:\s+(\d{4}))?$/;
     for (const L of lines) {
       const t = L.text;
       if (/BARMITTELÜBERSICHT|TRANSAKTIONSÜBERSICHT|HINWEISE ZUM KONTOAUSZUG/.test(t)) { close(); on = false; continue; }
-      if (/\bDATUM\b/.test(t) && /\bTYP\b/.test(t) && /SALDO/.test(t)) { close(); on = true; const d = L.cells.find(c => /^DATUM$/.test(c.text)); if (d) dateX = d.x0; continue; }
+      if (/\bDATUM\b/.test(t) && /\bTYP\b/.test(t) && /SALDO/.test(t)) { close(); on = true; diag.headers++; const d = L.cells.find(c => /^DATUM$/.test(c.text)); if (d) { dateX = d.x0; diag.dateX.push(Math.round(d.x0)); } continue; }
       if (!on) continue;
       if (FOOT.test(t)) { close(); continue; }
       const c0 = L.cells[0];
       const isDateCol = c => Math.abs(c.x0 - dateX) < 12;
       const startCell = c0 && isDateCol(c0) && DAY.test(c0.text) && !/^\d{4}$/.test(c0.text) ? c0 : null;
-      if (startCell) { close(); const dm = DAY.exec(startCell.text); cur = { d: +dm[1], m: dm[2] ? MON[dm[2].toLowerCase()] : null, y: dm[3] ? +dm[3] : null, parts: [], amts: [] }; }
+      if (!startCell && c0 && Math.abs(c0.x0 - dateX) < 12 && /^\d{1,2}\b/.test(c0.text) && !/^\d{4}$/.test(c0.text)) { const k = c0.text.replace(/\d+/g, '#').slice(0, 20); diag.unknownDate[k] = (diag.unknownDate[k] || 0) + 1; }
+      if (startCell) { close(); diag.starts++; const dm = DAY.exec(startCell.text); cur = { d: +dm[1], m: dm[2] ? MON[dm[2].toLowerCase()] : null, y: dm[3] ? +dm[3] : null, parts: [], amts: [] }; }
       if (!cur) continue;
       for (const c of L.cells) {
         if (c === startCell) continue;
@@ -320,7 +322,9 @@ input,select{border:1px solid var(--line);background:var(--card);border-radius:1
     close();
     let prev = res.opening;
     for (const b of blocks) {
-      if (!b.amts.length || !b.m) continue;
+      if (!b.m) { diag.noMonth++; continue; }
+      if (!b.amts.length) { diag.noAmt++; continue; }
+      const mk = (b.y || defY) + '-' + String(b.m).padStart(2, '0'); diag.months[mk] = (diag.months[mk] || 0) + 1;
       b.amts.sort((p, q) => p.x1 - q.x1);
       const saldo = b.amts.length >= 2 ? b.amts[b.amts.length - 1].v : null;
       const raw = b.amts[0].v;
@@ -339,6 +343,7 @@ input,select{border:1px solid var(--line);background:var(--card);border-radius:1
       let payee = desc.replace(/,\s*[\d.,]+\s*[A-Z]{0,3}\$?,?\s*exchange rate:.*$/i, '').replace(/,\s*ATM fee:.*$/i, '').replace(/,\s*quantity:.*$/i, '').replace(/^(Buy|Sell) trade\s+[A-Z]{2}[A-Z0-9]{10}\s+/i, (m0, bs) => bs === 'Buy' ? 'Kauf ' : 'Verkauf ').replace(/^Cash Dividend for ISIN\s+/i, 'Dividende ').replace(/^Interest payment$/i, 'Zinsen').replace(/\s*\(DE\d{20}\)\s*$/, '').replace(/^(Incoming|Outgoing) transfer (from|for)\s+/i, (m0, io, d) => d === 'from' ? 'Eingang von ' : 'Ausgang an ');
       res.tx.push({ date: iso(b.y || defY || new Date().getFullYear(), b.m, b.d), type: typ || 'Buchung', payee: payee.slice(0, 60) || typ, text: [typ, desc].filter(Boolean).join(' · '), amount, saldo });
     }
+    res.diag = diag;
     return res;
   }
 
@@ -376,6 +381,8 @@ input,select{border:1px solid var(--line);background:var(--card);border-radius:1
     r.iban = findIban(full);
     const sum = r.tx.reduce((s, x) => s + x.amount, 0);
     r.check = r.opening != null && r.closing != null ? Math.abs(r.opening + sum - r.closing) < 0.015 : null;
+    r.diff = r.opening != null && r.closing != null ? Math.round((r.closing - r.opening - sum) * 100) / 100 : null;
+    r.pages = pages.length;
     r.lineCount = lines.length;
     r.rawText = full;
     return r;
@@ -414,6 +421,7 @@ const today = () => new Date().toLocaleDateString('sv');
 const ymNow = () => today().slice(0, 7);
 const addM = (ym, k) => { let y = +ym.slice(0, 4), m = +ym.slice(5, 7) - 1 + k; y += Math.floor(m / 12); m = ((m % 12) + 12) % 12; return y + '-' + String(m + 1).padStart(2, '0'); };
 const fmtStamp = iso => { if (!iso) return ''; const d = new Date(iso); return d.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: '2-digit' }) + ', ' + d.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }); };
+const APPV = 'v5';
 const ACC_COLORS = ['#ff4f00', '#1240e0', '#0f9d6b', '#b23bd1', '#e0a100', '#00a3c4', '#d1355b', '#5b6b7f'];
 
 const DEFAULT_CATS = [
@@ -726,6 +734,7 @@ function vMore(v) {
   <section class="card sec"><h2>Eigene Namen</h2><p class="small mute" style="margin:0 0 10px">Überweisungen von oder an diese Namen gelten als Umbuchung. Mehrere mit Komma trennen.</p>
     <input id="own" value="${esc((D.settings.ownNames || []).join(', '))}" placeholder="Vorname Nachname, …"><button data-act="saveOwn" style="margin-top:8px;width:100%">Übernehmen</button></section>
   <section class="card sec"><h2>Deine Regeln</h2>${(D.settings.rules || []).length ? D.settings.rules.map((r, i) => `<div class="list"><div class="it"><span style="flex:1;min-width:0;overflow-wrap:anywhere">${r.iban ? 'Konto <span class="num tiny">' + esc(r.iban) + '</span>' : '„' + esc(r.k) + '“'}</span><span class="tiny"><span class="dot" style="background:${esc(catById(r.c).color)}"></span> ${esc(catById(r.c).name)}</span><button class="ghost tiny" data-act="delRule" data-i="${i}" style="min-height:34px">✕</button></div></div>`).join('') : '<p class="small mute">Entstehen automatisch beim Zuordnen.</p>'}</section>
+  <p class="tiny mute" style="text-align:center;margin-top:14px">Finanzen ${APPV}</p>
   <section class="card sec"><h2>Neu anfangen</h2><p class="small mute" style="margin:0 0 10px">Löscht alle Daten auf diesem Handy. Deine Excel-Dateien bleiben unverändert.</p><button data-act="reset" style="width:100%">App leeren</button></section>`;
 }
 
@@ -830,6 +839,7 @@ function importSheet() {
     return `<div class="card sec"><div class="small" style="font-weight:500;overflow-wrap:anywhere">${esc(r.file)}</div>
       <div class="tiny mute">${esc(r.bank || 'Bank unbekannt')} · ${fmtDate(ds[0])} – ${fmtDate(ds[ds.length - 1])} · ${r.tx.length} Buchungen${dup ? ` · <b>${dup} schon da</b>` : ''}</div>
       ${dup && dup === r.tx.length ? '<div class="small" style="margin:8px 0;padding:10px 12px;border-radius:12px;background:var(--soft)"><b>Schon importiert:</b> Alle Buchungen dieses Auszugs sind bereits in der App. Es wird nichts doppelt übernommen.</div>' : dup ? `<div class="small" style="margin:8px 0;padding:10px 12px;border-radius:12px;background:var(--soft)">${dup} von ${r.tx.length} Buchungen sind schon in der App und werden übersprungen. Neu: <b>${r.tx.length - dup}</b></div>` : ''}
+      ${r.check === false ? (() => { const d = r.diag || {}; const txt = `Diagnose ${APPV} · ${r.bank} · ${r.pages} Seiten · ${r.tx.length} Buchungen · Abweichung ${r.diff} € · Kopfzeilen ${d.headers ?? '-'} · Starts ${d.starts ?? '-'} · ohne Monat ${d.noMonth ?? '-'} · ohne Betrag ${d.noAmt ?? '-'} · Monate ${Object.entries(d.months || {}).map(([k, v]) => k + ':' + v).join(' ')} · unbekannt ${Object.entries(d.unknownDate || {}).map(([k, v]) => k + ':' + v).join(' ') || '-'} · x ${(d.dateX || []).slice(0, 4).join(',')}`; return `<details style="margin:6px 0"><summary class="tiny" style="cursor:pointer;padding:6px 0">Diagnose für Claude anzeigen</summary><div class="tiny mute" style="overflow-wrap:anywhere;margin:6px 0">${esc(txt)}</div><button class="tiny" data-copy="${esc(txt)}" style="min-height:36px">Diagnose kopieren</button><div class="tiny mute" style="margin-top:4px">Enthält nur Zählwerte und Monate – keine Namen, keine einzelnen Beträge.</div></details>`; })() : ''}
       <div class="tiny" style="margin:6px 0 10px">${r.check === true ? '<span class="in">✓ Saldo stimmt mit den Buchungen überein</span>' : r.check === false ? '<span class="out">⚠ Saldo passt nicht – bitte prüfen</span>' : '<span class="mute">Kein Saldo zur Prüfung</span>'}</div>
       <label class="field"><span>Konto</span><select data-pend="acc" data-i="${i}">${accList().map(a => `<option value="${esc(a.id)}"${a.id === r.acc ? ' selected' : ''}>${esc(a.name)}</option>`).join('')}<option value="new"${r.acc === 'new' ? ' selected' : ''}>+ Neues Konto</option></select></label>
       ${r.acc === 'new' ? `<label class="field"><span>Name des neuen Kontos</span><input id="pn-${i}" data-pend="newName" data-i="${i}" value="${esc(r.newName)}"></label>` : ''}</div>`;
@@ -933,6 +943,7 @@ async function openExcel(file) {
 /* ===== Ereignisse ===== */
 let confirmKey = null;
 document.addEventListener('click', e => {
+  const cp = e.target.closest('[data-copy]'); if (cp) { navigator.clipboard?.writeText(cp.dataset.copy).then(() => toast('Kopiert – jetzt im Chat einfügen'), () => toast('Kopieren nicht möglich – bitte abtippen oder Screenshot')); return; }
   const tb = e.target.closest('[data-toast]'); if (tb) { const a = $('#toast')._a; $('#toast').classList.remove('on'); a?.run(); return; }
   const md = e.target.closest('[data-mode]'); if (md) { UI.mode = md.dataset.mode; render(); return; }
   const sp = e.target.closest('[data-step]'); if (sp) { const k = +sp.dataset.step; if (UI.mode === 'month') UI.month = addM(UI.month, k); else UI.year = String(+UI.year + k); render(); return; }
