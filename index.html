@@ -150,7 +150,7 @@ input,select{border:1px solid var(--line);background:var(--card);border-radius:1
 <script>
 /* FinParser: Kontoauszug-PDFs (Volksbank/VR, Trade Republic, generisch) -> Buchungen */
 (function (root) {
-  const MON = { jan: 1, 'jän': 1, jaen: 1, feb: 2, 'mär': 3, mrz: 3, mar: 3, maer: 3, apr: 4, mai: 5, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, sept: 9, okt: 10, oct: 10, nov: 11, dez: 12, dec: 12 };
+  const MON = { jan: 1, 'jän': 1, jaen: 1, januar: 1, feb: 2, februar: 2, 'mär': 3, 'märz': 3, maerz: 3, mrz: 3, mar: 3, maer: 3, apr: 4, april: 4, mai: 5, may: 5, jun: 6, juni: 6, june: 6, jul: 7, juli: 7, july: 7, aug: 8, august: 8, sep: 9, sept: 9, okt: 10, oct: 10, nov: 11, dez: 12, dec: 12 };
   const AMT_RE = /^([+-])?\s?(\d{1,3}(?:\.\d{3})*,\d{2})\s?([+-])?\s?(?:€|EUR)?\s?([SH])?$/;
   const AMT_END = /([+-])?\s?(\d{1,3}(?:\.\d{3})*,\d{2})\s?([+-])?\s?(?:€|EUR)?\s?([SH])?\s*$/;
   const num = s => parseFloat(s.replace(/\./g, '').replace(',', '.'));
@@ -281,7 +281,7 @@ input,select{border:1px solid var(--line);background:var(--card);border-radius:1
   const TR_TYPES = /^(Kartentransaktion|Überweisung|Handel|Zinsen|Zinszahlung|Ertrag|Erträge|Gutschrift|Lastschrift|Prämie|Steuer(?:n)?|Kartenrückzahlung|Rückerstattung|Sparplan|Saveback|Round\s?up|Einzahlung|Auszahlung|Gebühr|Kapitalmaßnahme)\b/i;
   function parseTR(lines, full) {
     const res = { bank: 'Trade Republic', tx: [], opening: null, closing: null, periodEnd: null, product: 'Cashkonto' };
-    const pm = full.match(/(\d{1,2})\s+([A-Za-zÄäÖöÜü]{3,5})\.?\s+(\d{4})\s*-\s*(\d{1,2})\s+([A-Za-zÄäÖöÜü]{3,5})\.?\s+(\d{4})/);
+    const pm = full.match(/(\d{1,2})\.?\s+([A-Za-zÄäÖöÜü]{3,8})\.?\s+(\d{4})\s*-\s*(\d{1,2})\.?\s+([A-Za-zÄäÖöÜü]{3,8})\.?\s+(\d{4})/);
     let defY = null;
     if (pm) { const m2 = MON[pm[5].toLowerCase()]; defY = +pm[6]; if (m2) res.periodEnd = iso(+pm[6], m2, +pm[4]); const m1 = MON[pm[2].toLowerCase()]; if (m1) res.periodStart = iso(+pm[3], m1, +pm[1]); }
     const ovIdx = lines.findIndex(l => /ANFANGSSALDO/i.test(l.text) && /ENDSALDO/i.test(l.text));
@@ -294,7 +294,7 @@ input,select{border:1px solid var(--line);background:var(--card);border-radius:1
     const FOOT = /Trade Republic Bank GmbH|Brunnenstra(ß|ss)e|10119 Berlin|Geschäftsführer|Andreas Torner|Gernot Mittendorfer|Christian Hecker|Thomas Pischke|Erstellt am|Sitz der Gesellschaft|Umsatzsteuer-ID|HRB \d+/i;
     let on = false, cur = null, dateX = 74, blocks = [];
     const close = () => { if (cur) { blocks.push(cur); cur = null; } };
-    const DAY = /^(\d{1,2})(?:\s+([A-Za-zÄäÖöÜü]{3,5})\.?)?(?:\s+(\d{4}))?$/;
+    const DAY = /^(\d{1,2})\.?(?:\s+([A-Za-zÄäÖöÜü]{3,8})\.?)?(?:\s+(\d{4}))?$/;
     for (const L of lines) {
       const t = L.text;
       if (/BARMITTELÜBERSICHT|TRANSAKTIONSÜBERSICHT|HINWEISE ZUM KONTOAUSZUG/.test(t)) { close(); on = false; continue; }
@@ -309,7 +309,7 @@ input,select{border:1px solid var(--line);background:var(--card);border-radius:1
       for (const c of L.cells) {
         if (c === startCell) continue;
         if (isDateCol(c)) {
-          const mm = c.text.match(/^([A-Za-zÄäÖöÜü]{3,5})\.?(?:\s+(\d{4}))?$/);
+          const mm = c.text.match(/^([A-Za-zÄäÖöÜü]{3,8})\.?(?:\s+(\d{4}))?$/);
           if (mm && MON[mm[1].toLowerCase()]) { cur.m = MON[mm[1].toLowerCase()]; if (mm[2]) cur.y = +mm[2]; continue; }
           if (/^\d{4}$/.test(c.text)) { cur.y = +c.text; continue; }
         }
@@ -829,6 +829,7 @@ function importSheet() {
     if (r.acc !== 'new') { const seen = {}; for (const t of r.tx) { const k = t.date + t.amount + t.text; seen[k] = (seen[k] || 0) + 1; const id = txIdFor(r.acc, t, seen[k]); if (D.tx[id] || D.deleted.includes(id)) dup++; } }
     return `<div class="card sec"><div class="small" style="font-weight:500;overflow-wrap:anywhere">${esc(r.file)}</div>
       <div class="tiny mute">${esc(r.bank || 'Bank unbekannt')} · ${fmtDate(ds[0])} – ${fmtDate(ds[ds.length - 1])} · ${r.tx.length} Buchungen${dup ? ` · <b>${dup} schon da</b>` : ''}</div>
+      ${dup && dup === r.tx.length ? '<div class="small" style="margin:8px 0;padding:10px 12px;border-radius:12px;background:var(--soft)"><b>Schon importiert:</b> Alle Buchungen dieses Auszugs sind bereits in der App. Es wird nichts doppelt übernommen.</div>' : dup ? `<div class="small" style="margin:8px 0;padding:10px 12px;border-radius:12px;background:var(--soft)">${dup} von ${r.tx.length} Buchungen sind schon in der App und werden übersprungen. Neu: <b>${r.tx.length - dup}</b></div>` : ''}
       <div class="tiny" style="margin:6px 0 10px">${r.check === true ? '<span class="in">✓ Saldo stimmt mit den Buchungen überein</span>' : r.check === false ? '<span class="out">⚠ Saldo passt nicht – bitte prüfen</span>' : '<span class="mute">Kein Saldo zur Prüfung</span>'}</div>
       <label class="field"><span>Konto</span><select data-pend="acc" data-i="${i}">${accList().map(a => `<option value="${esc(a.id)}"${a.id === r.acc ? ' selected' : ''}>${esc(a.name)}</option>`).join('')}<option value="new"${r.acc === 'new' ? ' selected' : ''}>+ Neues Konto</option></select></label>
       ${r.acc === 'new' ? `<label class="field"><span>Name des neuen Kontos</span><input id="pn-${i}" data-pend="newName" data-i="${i}" value="${esc(r.newName)}"></label>` : ''}</div>`;
