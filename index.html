@@ -293,7 +293,7 @@ input,select{border:1px solid var(--line);background:var(--card);border-radius:1
     }
     const FOOT = /Trade Republic Bank GmbH|Brunnenstra(ß|ss)e|10119 Berlin|Geschäftsführer|Andreas Torner|Gernot Mittendorfer|Christian Hecker|Thomas Pischke|Erstellt am|Sitz der Gesellschaft|Umsatzsteuer-ID|HRB \d+/i;
     let on = false, cur = null, dateX = 74, blocks = [];
-    const diag = { headers: 0, starts: 0, unknownDate: {}, noMonth: 0, noAmt: 0, months: {}, dateX: [] };
+    const diag = { headers: 0, starts: 0, unknownDate: {}, noMonth: 0, noAmt: 0, months: {}, dateX: [], split: 0, chainOk: 0, chainFix: 0, guess: 0, saldoOnly: 0, salX: [] };
     const close = () => { if (cur) { blocks.push(cur); cur = null; } };
     const DAY = /^(\d{1,2})\.?(?:\s+([A-Za-zÄäÖöÜü]{3,8})\.?)?(?:\s+(\d{4}))?$/;
     for (const L of lines) {
@@ -316,6 +316,18 @@ input,select{border:1px solid var(--line);background:var(--card);border-radius:1
           if (/^\d{4}$/.test(c.text)) { cur.y = +c.text; continue; }
         }
         if (AMT_RE.test(c.text) && c.x0 > 330) { cur.amts.push({ v: Math.abs(amtFrom(c.text.match(AMT_RE)).v), x1: c.x1 }); continue; }
+        // Betrag(e) am Ende eines Textfelds abtrennen ("… Beschreibung 12,34 €" oder "12,34 € 1.234,56 €")
+        if (c.x1 > 360) {
+          let t2 = c.text, got = [], m2;
+          while ((m2 = t2.match(/\s*([+-]?\d{1,3}(?:\.\d{3})*,\d{2})\s?€\s*$/))) { got.unshift(Math.abs(num(m2[1]))); t2 = t2.slice(0, m2.index); }
+          if (got.length) {
+            diag.split++;
+            // rechts stehende Beträge: letzter = Saldo-Spalte, davor = Ein-/Ausgang
+            got.forEach((v, i) => cur.amts.push({ v, x1: c.x1 - (got.length - 1 - i) * 55, fromSplit: true }));
+            if (t2.trim()) cur.parts.push({ y: L.y, x: c.x0, text: t2.trim() });
+            continue;
+          }
+        }
         cur.parts.push({ y: L.y, x: c.x0, text: c.text });
       }
     }
@@ -326,11 +338,17 @@ input,select{border:1px solid var(--line);background:var(--card);border-radius:1
       if (!b.amts.length) { diag.noAmt++; continue; }
       const mk = (b.y || defY) + '-' + String(b.m).padStart(2, '0'); diag.months[mk] = (diag.months[mk] || 0) + 1;
       b.amts.sort((p, q) => p.x1 - q.x1);
-      const saldo = b.amts.length >= 2 ? b.amts[b.amts.length - 1].v : null;
-      const raw = b.amts[0].v;
+      const salCol = b.amts[b.amts.length - 1];
+      diag.salX.length < 3 && diag.salX.push(Math.round(salCol.x1));
+      let saldo = null, raw = null;
+      if (b.amts.length >= 2) { saldo = salCol.v; raw = b.amts[b.amts.length - 2].v; }
+      else if (salCol.x1 > 465) { saldo = salCol.v; diag.saldoOnly++; }
+      else raw = salCol.v;
       let amount;
-      if (saldo != null && prev != null && Math.abs(Math.abs(saldo - prev) - raw) < 0.015) amount = saldo - prev;
-      else amount = b.amts[0].x1 < 420 ? raw : -raw;
+      if (saldo != null && prev != null && raw != null && Math.abs(Math.abs(saldo - prev) - raw) < 0.015) { amount = saldo - prev; diag.chainOk++; }
+      else if (saldo != null && prev != null && raw == null) { amount = saldo - prev; diag.chainFix++; }
+      else if (raw != null) { amount = b.amts[b.amts.length >= 2 ? b.amts.length - 2 : 0].x1 < 420 ? raw : -raw; diag.guess++; }
+      else { if (saldo != null) prev = saldo; continue; }
       amount = Math.round(amount * 100) / 100;
       if (saldo != null) prev = saldo;
       const words = b.parts.sort((p, q) => p.y - q.y || p.x - q.x).map(p => p.text);
@@ -421,7 +439,7 @@ const today = () => new Date().toLocaleDateString('sv');
 const ymNow = () => today().slice(0, 7);
 const addM = (ym, k) => { let y = +ym.slice(0, 4), m = +ym.slice(5, 7) - 1 + k; y += Math.floor(m / 12); m = ((m % 12) + 12) % 12; return y + '-' + String(m + 1).padStart(2, '0'); };
 const fmtStamp = iso => { if (!iso) return ''; const d = new Date(iso); return d.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: '2-digit' }) + ', ' + d.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }); };
-const APPV = 'v5';
+const APPV = 'v6';
 const ACC_COLORS = ['#ff4f00', '#1240e0', '#0f9d6b', '#b23bd1', '#e0a100', '#00a3c4', '#d1355b', '#5b6b7f'];
 
 const DEFAULT_CATS = [
@@ -839,7 +857,7 @@ function importSheet() {
     return `<div class="card sec"><div class="small" style="font-weight:500;overflow-wrap:anywhere">${esc(r.file)}</div>
       <div class="tiny mute">${esc(r.bank || 'Bank unbekannt')} · ${fmtDate(ds[0])} – ${fmtDate(ds[ds.length - 1])} · ${r.tx.length} Buchungen${dup ? ` · <b>${dup} schon da</b>` : ''}</div>
       ${dup && dup === r.tx.length ? '<div class="small" style="margin:8px 0;padding:10px 12px;border-radius:12px;background:var(--soft)"><b>Schon importiert:</b> Alle Buchungen dieses Auszugs sind bereits in der App. Es wird nichts doppelt übernommen.</div>' : dup ? `<div class="small" style="margin:8px 0;padding:10px 12px;border-radius:12px;background:var(--soft)">${dup} von ${r.tx.length} Buchungen sind schon in der App und werden übersprungen. Neu: <b>${r.tx.length - dup}</b></div>` : ''}
-      ${r.check === false ? (() => { const d = r.diag || {}; const txt = `Diagnose ${APPV} · ${r.bank} · ${r.pages} Seiten · ${r.tx.length} Buchungen · Abweichung ${r.diff} € · Kopfzeilen ${d.headers ?? '-'} · Starts ${d.starts ?? '-'} · ohne Monat ${d.noMonth ?? '-'} · ohne Betrag ${d.noAmt ?? '-'} · Monate ${Object.entries(d.months || {}).map(([k, v]) => k + ':' + v).join(' ')} · unbekannt ${Object.entries(d.unknownDate || {}).map(([k, v]) => k + ':' + v).join(' ') || '-'} · x ${(d.dateX || []).slice(0, 4).join(',')}`; return `<details style="margin:6px 0"><summary class="tiny" style="cursor:pointer;padding:6px 0">Diagnose für Claude anzeigen</summary><div class="tiny mute" style="overflow-wrap:anywhere;margin:6px 0">${esc(txt)}</div><button class="tiny" data-copy="${esc(txt)}" style="min-height:36px">Diagnose kopieren</button><div class="tiny mute" style="margin-top:4px">Enthält nur Zählwerte und Monate – keine Namen, keine einzelnen Beträge.</div></details>`; })() : ''}
+      ${r.check === false ? (() => { const d = r.diag || {}; const txt = `Diagnose ${APPV} · ${r.bank} · ${r.pages} Seiten · ${r.tx.length} Buchungen · Abweichung ${r.diff} € · Kopfzeilen ${d.headers ?? '-'} · Starts ${d.starts ?? '-'} · ohne Monat ${d.noMonth ?? '-'} · ohne Betrag ${d.noAmt ?? '-'} · Monate ${Object.entries(d.months || {}).map(([k, v]) => k + ':' + v).join(' ')} · unbekannt ${Object.entries(d.unknownDate || {}).map(([k, v]) => k + ':' + v).join(' ') || '-'} · x ${(d.dateX || []).slice(0, 4).join(',')} · getrennt ${d.split ?? '-'} · Kette ${d.chainOk ?? '-'}/${d.chainFix ?? '-'}/${d.guess ?? '-'}/${d.saldoOnly ?? '-'} · sx ${(d.salX || []).join(',')}`; return `<details style="margin:6px 0"><summary class="tiny" style="cursor:pointer;padding:6px 0">Diagnose für Claude anzeigen</summary><div class="tiny mute" style="overflow-wrap:anywhere;margin:6px 0">${esc(txt)}</div><button class="tiny" data-copy="${esc(txt)}" style="min-height:36px">Diagnose kopieren</button><div class="tiny mute" style="margin-top:4px">Enthält nur Zählwerte und Monate – keine Namen, keine einzelnen Beträge.</div></details>`; })() : ''}
       <div class="tiny" style="margin:6px 0 10px">${r.check === true ? '<span class="in">✓ Saldo stimmt mit den Buchungen überein</span>' : r.check === false ? '<span class="out">⚠ Saldo passt nicht – bitte prüfen</span>' : '<span class="mute">Kein Saldo zur Prüfung</span>'}</div>
       <label class="field"><span>Konto</span><select data-pend="acc" data-i="${i}">${accList().map(a => `<option value="${esc(a.id)}"${a.id === r.acc ? ' selected' : ''}>${esc(a.name)}</option>`).join('')}<option value="new"${r.acc === 'new' ? ' selected' : ''}>+ Neues Konto</option></select></label>
       ${r.acc === 'new' ? `<label class="field"><span>Name des neuen Kontos</span><input id="pn-${i}" data-pend="newName" data-i="${i}" value="${esc(r.newName)}"></label>` : ''}</div>`;
