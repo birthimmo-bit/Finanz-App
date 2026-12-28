@@ -439,7 +439,7 @@ const today = () => new Date().toLocaleDateString('sv');
 const ymNow = () => today().slice(0, 7);
 const addM = (ym, k) => { let y = +ym.slice(0, 4), m = +ym.slice(5, 7) - 1 + k; y += Math.floor(m / 12); m = ((m % 12) + 12) % 12; return y + '-' + String(m + 1).padStart(2, '0'); };
 const fmtStamp = iso => { if (!iso) return ''; const d = new Date(iso); return d.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: '2-digit' }) + ', ' + d.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }); };
-const APPV = 'v6';
+const APPV = 'v9';
 const ACC_COLORS = ['#ff4f00', '#1240e0', '#0f9d6b', '#b23bd1', '#e0a100', '#00a3c4', '#d1355b', '#5b6b7f'];
 
 const DEFAULT_CATS = [
@@ -489,6 +489,44 @@ const catById = id => cats().find(c => c.id === id) || cats().find(c => c.id ===
 const accList = () => Object.values(D.accounts).sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
 const allTx = () => Object.values(D.tx).sort((a, b) => b.date.localeCompare(a.date) || a.id.localeCompare(b.id));
 
+/* ===== PDF-Ablage (nur auf diesem Gerät, IndexedDB) ===== */
+let _db = null;
+function idb() {
+  if (_db) return _db;
+  _db = new Promise((res, rej) => { try { const q = indexedDB.open('finanzen-pdf', 1); q.onupgradeneeded = () => { const d = q.result; d.createObjectStore('meta', { keyPath: 'id' }); d.createObjectStore('files'); }; q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); } catch (e) { rej(e); } });
+  return _db;
+}
+const tx_ = async (stores, mode, fn) => { const d = await idb(); return new Promise((res, rej) => { const t = d.transaction(stores, mode); let out; Promise.resolve(fn(t)).then(v => out = v); t.oncomplete = () => res(out); t.onerror = () => rej(t.error); t.onabort = () => rej(t.error); }); };
+const reqP = q => new Promise((res, rej) => { q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); });
+let pdfMeta = [];
+async function loadPdfMeta() { try { pdfMeta = (await tx_(['meta'], 'readonly', t => reqP(t.objectStore('meta').getAll()))) || []; pdfMeta.sort((a, b) => (b.to || '').localeCompare(a.to || '')); } catch (e) { pdfMeta = []; } }
+async function storePdf(file, info) {
+  const id = 'p' + hash(file.name + '|' + file.size + '|' + (info.from || ''));
+  if (pdfMeta.some(p => p.id === id || (p.acc && p.acc === info.acc && p.from === info.from && p.to === info.to))) return false;
+  const meta = Object.assign({ id, name: file.name, size: file.size, added: new Date().toISOString() }, info);
+  await tx_(['meta', 'files'], 'readwrite', t => { t.objectStore('meta').put(meta); t.objectStore('files').put(file, id); });
+  pdfMeta.push(meta); return true;
+}
+async function deletePdf(id) { await tx_(['meta', 'files'], 'readwrite', t => { t.objectStore('meta').delete(id); t.objectStore('files').delete(id); }); pdfMeta = pdfMeta.filter(p => p.id !== id); }
+async function getPdf(id) { return tx_(['files'], 'readonly', t => reqP(t.objectStore('files').get(id))); }
+const fmtSize = b => b > 1e6 ? (b / 1e6).toLocaleString('de-DE', { maximumFractionDigits: 1 }) + ' MB' : Math.max(1, Math.round(b / 1e3)) + ' KB';
+async function viewPdf(id) {
+  const meta = pdfMeta.find(p => p.id === id); if (!meta) return;
+  openSheet(`<div class="row" style="justify-content:space-between;flex-wrap:nowrap"><h2 style="font-size:17px;overflow-wrap:anywhere">${esc(meta.name)}</h2><button class="ghost" data-act="close">Schließen</button></div><p class="tiny mute" id="pvInfo">wird geladen …</p><div id="pv" style="display:grid;gap:8px"></div>`);
+  try {
+    const lib = await libReady('pdfjsLib'); const blob = await getPdf(id); if (!blob) throw new Error('Datei nicht gefunden');
+    const doc = await lib.getDocument({ data: new Uint8Array(await blob.arrayBuffer()), isEvalSupported: false }).promise;
+    $('#pvInfo').textContent = doc.numPages + ' Seite' + (doc.numPages > 1 ? 'n' : '') + ' · ' + fmtSize(meta.size) + ' · nur auf diesem Handy gespeichert';
+    const W = Math.min(900, ($('#pv').clientWidth || 360)) * (window.devicePixelRatio || 1);
+    for (let p = 1; p <= doc.numPages; p++) {
+      if (!$('#pv')) return;
+      const page = await doc.getPage(p), vp0 = page.getViewport({ scale: 1 }), vp = page.getViewport({ scale: W / vp0.width });
+      const cv = document.createElement('canvas'); cv.width = vp.width; cv.height = vp.height; cv.style.cssText = 'width:100%;border-radius:8px;background:#fff;box-shadow:0 1px 4px rgb(0 0 0/.15)';
+      $('#pv').appendChild(cv); await page.render({ canvasContext: cv.getContext('2d'), viewport: vp }).promise;
+    }
+  } catch (e) { const i = $('#pvInfo'); if (i) i.textContent = 'Konnte nicht angezeigt werden: ' + e.message; }
+}
+
 /* ===== Kategorisierung ===== */
 function cpIban(t) {
   const own = (D.accounts[t.acc]?.iban || '').toUpperCase();
@@ -499,8 +537,9 @@ function cpIban(t) {
 function autoCat(t) {
   const hay = ((t.payee || '') + ' ' + (t.text || '')).toLowerCase();
   const ib = cpIban(t), ur = D.settings.rules || [];
-  if (ib) { const r = ur.find(r => r.iban === ib && cats().some(c => c.id === r.c)); if (r) return r.c; }
-  for (const r of ur) if (r.k && hay.includes(r.k.toLowerCase()) && cats().some(c => c.id === r.c)) return r.c;
+  const fits = r => cats().some(c => c.id === r.c) && (!r.dir || (r.dir === 'in' ? t.amount > 0 : t.amount < 0)) && (!r.acc || r.acc === t.acc);
+  if (ib) { const r = ur.find(r => r.iban === ib && fits(r)); if (r) return r.c; }
+  for (const r of ur) if (r.k && hay.includes(r.k.toLowerCase()) && fits(r)) return r.c;
   for (const a of accList()) {
     if (a.id === t.acc) continue;
     if (a.iban && a.iban.length > 8 && hay.replace(/\s/g, '').includes(a.iban.toLowerCase())) return 'umbuchung';
@@ -741,6 +780,13 @@ function vMore(v) {
     <p class="small mute" style="margin:0 0 12px">Deine Daten liegen nur auf diesem Handy. Mit „Speichern“ legst du eine Excel-Sicherung in „Downloads“ ab – die kannst du auf den PC kopieren und hier jederzeit wieder öffnen, z. B. auf einem neuen Handy.</p>
     <div class="small" style="margin-bottom:12px">${D.savedAt ? `Zuletzt gespeichert: <b>${esc(fmtStamp(D.savedAt))}</b>` : 'Noch nicht gespeichert.'}${dirty ? ` · <b style="color:var(--acc)">${dirty} ungespeicherte Änderung${dirty > 1 ? 'en' : ''}</b>` : ''}</div>
     <div style="display:grid;gap:8px"><button class="pri" data-act="save">In Excel speichern</button><button data-act="openXls">Excel-Datei öffnen</button></div></section>
+  <section class="card sec"><h2>Kontoauszüge (PDF)</h2>
+    <p class="small mute" style="margin:0 0 8px">Eingelesene Auszüge werden nur hier in der App auf diesem Handy aufbewahrt – nicht in der Excel-Datei, nirgends sonst.</p>
+    <label class="switch"><input type="checkbox" id="keepPdf" ${D.settings.keepPdf !== false ? 'checked' : ''}> Neue Auszüge in der App aufbewahren</label>
+    ${pdfMeta.length ? `<div class="tiny mute" style="margin:4px 0">${pdfMeta.length} Auszüge · ${fmtSize(pdfMeta.reduce((a, p) => a + (p.size || 0), 0))}</div>` + pdfMeta.map(p => `<div class="list"><div class="it" style="flex-wrap:nowrap">
+      <button class="ghost" data-pdfview="${esc(p.id)}" style="flex:1;min-width:0;text-align:left;padding:4px 0"><div style="font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(D.accounts[p.acc]?.name || p.bank || 'Auszug')}</div><div class="tiny mute" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${p.from ? fmtDate(p.from) + ' – ' + fmtDate(p.to) + ' · ' : ''}${esc(p.name)} · ${fmtSize(p.size || 0)}</div></button>
+      <button class="ghost tiny" data-pdfdel="${esc(p.id)}" style="min-height:36px;flex:none">Löschen</button></div></div>`).join('') : '<p class="small mute">Noch keine Auszüge gespeichert.</p>'}
+  </section>
   <section class="card sec"><h2>Reisen</h2>
     ${trips().map(tr => `<button class="tx" data-trip="${esc(tr.id)}"><span class="ic" style="background:var(--acc)">✈</span><span style="min-width:0"><div class="p">${esc(tr.name)}</div><div class="s">${fmtDate(tr.from)} – ${fmtDate(tr.to)}</div></span><span class="a num">${eur0(tripCost(tr))}</span></button>`).join('')}
     ${suggestTrips().map(s => `<div class="card" style="padding:12px;margin:6px 0;border-style:dashed"><div class="small">Erkannt: <b>${esc(s.name)}</b> · ${fmtDate(s.from)} – ${fmtDate(s.to)} · ${s.n} Zahlungen in ${esc(s.cur)}</div><button class="pri" style="margin-top:8px;width:100%" data-act="addTrip" data-from="${s.from}" data-to="${s.to}" data-name="${esc(s.name)}">Als Reise anlegen</button></div>`).join('')}
@@ -751,9 +797,27 @@ function vMore(v) {
       <div class="row tiny mute" style="justify-content:space-between;margin-top:6px"><span>${Object.values(D.tx).filter(t => t.acc === a.id).length} Buchungen</span><button class="ghost tiny" data-act="delAcc" data-id="${esc(a.id)}" style="min-height:34px">Konto löschen</button></div></div></div>`).join('') : '<p class="mute small">Konten werden beim ersten Import angelegt.</p>'}</section>
   <section class="card sec"><h2>Eigene Namen</h2><p class="small mute" style="margin:0 0 10px">Überweisungen von oder an diese Namen gelten als Umbuchung. Mehrere mit Komma trennen.</p>
     <input id="own" value="${esc((D.settings.ownNames || []).join(', '))}" placeholder="Vorname Nachname, …"><button data-act="saveOwn" style="margin-top:8px;width:100%">Übernehmen</button></section>
-  <section class="card sec"><h2>Deine Regeln</h2>${(D.settings.rules || []).length ? D.settings.rules.map((r, i) => `<div class="list"><div class="it"><span style="flex:1;min-width:0;overflow-wrap:anywhere">${r.iban ? 'Konto <span class="num tiny">' + esc(r.iban) + '</span>' : '„' + esc(r.k) + '“'}</span><span class="tiny"><span class="dot" style="background:${esc(catById(r.c).color)}"></span> ${esc(catById(r.c).name)}</span><button class="ghost tiny" data-act="delRule" data-i="${i}" style="min-height:34px">✕</button></div></div>`).join('') : '<p class="small mute">Entstehen automatisch beim Zuordnen.</p>'}</section>
+  <section class="card sec"><h2>Deine Regeln</h2>
+    <p class="small mute" style="margin:0 0 10px">Eigene Kriterien: Enthält eine Buchung den Begriff (in Name oder Verwendungszweck) oder kommt sie von bzw. geht an die IBAN, bekommt sie die Kategorie. Deine Regeln gehen immer vor.</p>
+    <div class="card" style="padding:12px;background:var(--bg)">
+      <label class="field"><span>Begriff oder IBAN</span><input id="rK" placeholder="z. B. Edeka, Fitness First, DE12 3456 …" autocomplete="off"></label>
+      <div class="row" style="flex-wrap:nowrap"><label class="field" style="flex:1"><span>Gilt für</span><select id="rDir"><option value="">Ein- und Ausgaben</option><option value="out">nur Ausgaben</option><option value="in">nur Einnahmen</option></select></label>
+      <label class="field" style="flex:1"><span>Konto</span><select id="rAcc"><option value="">alle Konten</option>${accs.map(a => `<option value="${esc(a.id)}">${esc(a.name)}</option>`).join('')}</select></label></div>
+      <label class="field"><span>Kategorie</span><select id="rC">${cats().map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')}</select></label>
+      <div class="tiny mute" id="rPrev" style="margin:-2px 0 8px"></div>
+      <button class="pri" data-act="addRuleM" style="width:100%">Regel anlegen und anwenden</button>
+    </div>
+    ${(D.settings.rules || []).length ? D.settings.rules.map((r, i) => `<div class="list"><div class="it"><span style="flex:1;min-width:0;overflow-wrap:anywhere">${r.iban ? 'IBAN <span class="num tiny">' + esc(r.iban) + '</span>' : '„' + esc(r.k) + '“'}<span class="tiny mute">${r.dir === 'in' ? ' · nur Einnahmen' : r.dir === 'out' ? ' · nur Ausgaben' : ''}${r.acc && D.accounts[r.acc] ? ' · ' + esc(D.accounts[r.acc].name) : ''}</span></span><span class="tiny"><span class="dot" style="background:${esc(catById(r.c).color)}"></span> ${esc(catById(r.c).name)}</span><button class="ghost tiny" data-act="delRule" data-i="${i}" style="min-height:34px" aria-label="Regel löschen">✕</button></div></div>`).join('') : '<p class="small mute" style="margin-top:10px">Noch keine eigenen Regeln. Sie entstehen auch automatisch beim Zuordnen.</p>'}</section>
+  <section class="card sec"><h2>Kategorien</h2>
+    <p class="small mute" style="margin:0 0 10px">Name und Farbe kannst du ändern. Eigene Kategorien kannst du hinzufügen und wieder löschen.</p>
+    ${[['in', 'Einnahmen'], ['out', 'Ausgaben'], ['save', 'Sparen'], ['transfer', 'Umbuchung']].map(([k, l]) => `<div class="tiny mute" style="margin:10px 0 2px;font-weight:600">${l}</div>` + cats().filter(c => c.kind === k).map(c => `<div class="row" style="flex-wrap:nowrap;padding:4px 0"><input type="color" value="${esc(c.color)}" data-catf="color" data-id="${esc(c.id)}" aria-label="Farbe" style="width:44px;padding:3px;flex:none"><input id="cn-${esc(c.id)}" value="${esc(c.name)}" data-catf="name" data-id="${esc(c.id)}" aria-label="Kategoriename">${c.custom ? `<button class="ghost tiny" data-act="delCat" data-id="${esc(c.id)}" style="min-height:36px;flex:none" aria-label="Kategorie löschen">✕</button>` : ''}</div>`).join('')).join('')}
+    <div class="card" style="padding:12px;margin-top:12px;background:var(--bg)">
+      <label class="field"><span>Neue Kategorie</span><input id="ncN" placeholder="z. B. Auto, Haustiere, Geschenke"></label>
+      <div class="row" style="flex-wrap:nowrap"><label class="field" style="flex:2"><span>Art</span><select id="ncK"><option value="out">Ausgabe</option><option value="in">Einnahme</option><option value="save">Sparen</option><option value="transfer">Umbuchung</option></select></label><label class="field" style="flex:1"><span>Farbe</span><input type="color" id="ncC" value="#7a5cff" style="padding:3px"></label></div>
+      <button data-act="addCat" style="width:100%">Kategorie hinzufügen</button>
+    </div></section>
   <p class="tiny mute" style="text-align:center;margin-top:14px">Finanzen ${APPV}</p>
-  <section class="card sec"><h2>Neu anfangen</h2><p class="small mute" style="margin:0 0 10px">Löscht alle Daten auf diesem Handy. Deine Excel-Dateien bleiben unverändert.</p><button data-act="reset" style="width:100%">App leeren</button></section>`;
+  <section class="card sec"><h2>Neu anfangen</h2><p class="small mute" style="margin:0 0 10px">Löscht alle Buchungen auf diesem Handy. Deine Excel-Dateien und die aufbewahrten PDFs bleiben unverändert.</p><button data-act="reset" style="width:100%">App leeren</button></section>`;
 }
 
 /* ===== Bottom-Sheet ===== */
@@ -812,7 +876,7 @@ async function loadRate(cur) {
 function foreignOf(t) { const m = (t.text || '').match(/([\d.]+,\d{2})\s*(MX\$|US\$|[A-Z]{3}|\$)\s*,\s*exchange rate/i); return m ? m[1] + ' ' + ({ 'MX$': 'MXN', 'US$': 'USD', '$': 'USD' }[m[2].toUpperCase()] || m[2].toUpperCase()) : ''; }
 const parseAmt = s => { const v = parseFloat(String(s).replace(/\s|€/g, '').replace(/\.(?=\d{3}(\D|$))/g, '').replace(',', '.')); return isNaN(v) ? null : Math.round(v * 100) / 100; };
 function ruleKey(t) { return (t.payee || '').replace(/[^\p{L}\p{N}&.\- ]/gu, ' ').trim().split(/\s+/).filter(w => w.length > 1 && !/^(gmbh|ag|kg|se|eg|und|der|die|das|bv|b\.v\.|co|von|an)$/i.test(w)).slice(0, 2).join(' ').toLowerCase(); }
-function addRule(r) { D.settings.rules = (D.settings.rules || []).filter(x => !(r.iban ? x.iban === r.iban : x.k === r.k)); D.settings.rules.unshift(r); }
+function addRule(r) { D.settings.rules = (D.settings.rules || []).filter(x => !((r.iban ? x.iban === r.iban : x.k === r.k) && (x.dir || '') === (r.dir || '') && (x.acc || '') === (r.acc || ''))); D.settings.rules.unshift(r); }
 
 function assign(id, cat, always) {
   const t = D.tx[id]; if (!t) return 0;
@@ -836,7 +900,7 @@ async function importPdfs(files) {
   for (let i = 0; i < files.length; i++) {
     try {
       const r = FinParser.parse(await FinParser.readPdf(lib, new Uint8Array(await files[i].arrayBuffer())));
-      r.file = files[i].name;
+      r.file = files[i].name; r.fileObj = files[i];
       const byIban = r.iban && accList().find(a => a.iban === r.iban);
       const byBank = accList().filter(a => a.bank && a.bank === r.bank);
       r.acc = byIban ? byIban.id : byBank.length === 1 && !r.iban ? byBank[0].id : 'new';
@@ -882,11 +946,13 @@ function doImport() {
       if (t.saldo != null) n.saldo = t.saldo;
       n.cat = autoCat(n); D.tx[id] = n; added++;
     }
+    r.accFinal = acc;
     const st = r.periodStart || r.tx.map(t => t.date).sort()[0], en = r.periodEnd || r.tx.map(t => t.date).sort().pop();
     const addBal = (date, value, end) => { if (value == null) return; if (!D.balances.some(b => b.acc === acc && b.date === date && !!b.end === end)) D.balances.push({ acc, date, value, end }); };
     addBal(st, r.opening, false); addBal(en, r.closing, true);
   }
   reapply();
+  if (D.settings.keepPdf !== false) { const toStore = UI.pending.filter(r => r.tx.length && r.fileObj); (async () => { let n = 0; for (const r of toStore) { const ds = r.tx.map(t => t.date).sort(); try { if (await storePdf(r.fileObj, { bank: r.bank || '', acc: r.accFinal || '', from: r.periodStart || ds[0], to: r.periodEnd || ds[ds.length - 1] })) n++; } catch (e) { } } if (n && UI.tab === 'mehr') render(); })(); }
   UI.pending = []; closeSheet();
   if (added) { touch(1); toast(`${added} Buchungen übernommen`); if (queue().length) setTimeout(() => toast(`${queue().length} noch zuordnen`, { label: 'Jetzt', run: () => location.hash = 'zuordnen' }), 3300); }
   else { render(); toast('Nichts Neues – alles war schon da.'); }
@@ -901,23 +967,111 @@ async function saveExcel() {
   const accName = id => D.accounts[id]?.name || '';
   const txs = allTx().slice().reverse();
   const tripOf = {}; for (const tr of trips()) for (const t of tripTx(tr)) tripOf[t.id] = tr.name;
-  const sh = (rows, widths, money = []) => { const ws = X.utils.aoa_to_sheet(rows); ws['!cols'] = widths.map(w => ({ wch: w })); if (rows.length > 1) ws['!autofilter'] = { ref: X.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: rows.length - 1, c: rows[0].length - 1 } }) }; for (const c of money) for (let r = 1; r < rows.length; r++) { const a = X.utils.encode_cell({ r, c }); if (ws[a] && typeof ws[a].v === 'number') ws[a].z = '#,##0.00 "€"'; } return ws; };
-  // Monatsübersicht
+  // ---- Gestaltung ----
+  const MONEY = '#,##0.00 "€";[Red]-#,##0.00 "€"';
+  const tint = (hex, k = 0.78) => { const h = String(hex || '#999999').replace('#', ''); const n = parseInt(h.length === 3 ? h.split('').map(x => x + x).join('') : h, 16) || 0x999999; return [16, 8, 0].map(s => Math.round(((n >> s) & 255) + (255 - ((n >> s) & 255)) * k).toString(16).padStart(2, '0')).join('').toUpperCase(); };
+  const solid = c => ({ patternType: 'solid', fgColor: { rgb: c } });
+  const thin = { style: 'thin', color: { rgb: 'D6D8DC' } };
+  const HEAD = { font: { bold: true, color: { rgb: 'FFFFFF' }, name: 'Calibri', sz: 11 }, fill: solid('111214'), alignment: { vertical: 'center', horizontal: 'left' }, border: { bottom: { style: 'medium', color: { rgb: 'FF4F00' } } } };
+  const BASE = { font: { name: 'Calibri', sz: 11, color: { rgb: '111214' } }, border: { bottom: thin } };
+  const put = (ws, r, c, v, st) => { const a = X.utils.encode_cell({ r, c }); if (!ws[a]) ws[a] = { t: typeof v === 'number' ? 'n' : 's', v: v ?? '' }; ws[a].s = Object.assign({}, ws[a].s || {}, st); return ws[a]; };
+  const sh = (rows, widths, money = [], opt = {}) => {
+    const ws = X.utils.aoa_to_sheet(rows);
+    ws['!cols'] = widths.map(w => ({ wch: w }));
+    if (rows.length > 1 && !opt.noFilter) ws['!autofilter'] = { ref: X.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: rows.length - 1, c: rows[0].length - 1 } }) };
+    ws['!rows'] = [{ hpt: 22 }];
+    for (let c = 0; c < rows[0].length; c++) put(ws, 0, c, rows[0][c], HEAD);
+    for (let r = 1; r < rows.length; r++) for (let c = 0; c < rows[0].length; c++) {
+      const a = X.utils.encode_cell({ r, c }); if (!ws[a]) ws[a] = { t: 's', v: '' };
+      const st = JSON.parse(JSON.stringify(BASE));
+      if (r % 2 === 0 && !opt.noZebra) st.fill = solid('F6F6F7');
+      if (money.includes(c) && typeof ws[a].v === 'number') { ws[a].z = MONEY; st.numFmt = MONEY; st.alignment = { horizontal: 'right' }; }
+      if (opt.mute && opt.mute.includes(c)) st.font.color = { rgb: '9A9FA7' };
+      ws[a].s = st;
+    }
+    return ws;
+  };
+  const KIND = { in: 'Einnahme', out: 'Ausgabe', save: 'Sparen', transfer: 'Umbuchung' };
   const ms = [...new Set(txs.map(t => t.date.slice(0, 7)))].sort();
-  const cell = {}; for (const t of txs) { const k = t.cat + '|' + t.date.slice(0, 7); cell[k] = (cell[k] || 0) + t.amount; }
-  const ov = [['Kategorie', 'Art', ...ms.map(mLong), 'Summe']];
-  for (const c of cats()) { const vals = ms.map(m => Math.round((cell[c.id + '|' + m] || 0) * 100) / 100); if (vals.some(Boolean)) ov.push([c.name, { in: 'Einnahme', out: 'Ausgabe', save: 'Sparen', transfer: 'Umbuchung' }[c.kind], ...vals, Math.round(vals.reduce((a, b) => a + b, 0) * 100) / 100]); }
-  const nets = ms.map(m => Math.round(sums(txs.filter(t => t.date.startsWith(m))).net * 100) / 100);
-  ov.push([], ['Überschuss (ohne Umbuchungen, Sparen)', '', ...nets, Math.round(nets.reduce((a, b) => a + b, 0) * 100) / 100]);
-  X.utils.book_append_sheet(wb, sh(ov, [34, 11, ...ms.map(() => 14), 14], ov[0].map((_, i) => i).slice(2)), 'Monatsübersicht');
-  X.utils.book_append_sheet(wb, sh([['Datum', 'Konto', 'Empfänger', 'Betrag', 'Kategorie', 'Notiz', 'Art', 'Verwendungszweck', 'Saldo', 'Von Hand', 'Umbuchung mit', 'Reise', 'KategorieID', 'KontoID', 'ID', 'ReiseID'],
-    ...txs.map(t => [fmtDate(t.date), accName(t.acc), t.payee, t.amount, catById(t.cat).name, t.note || '', t.type || '', t.text || '', t.saldo ?? '', t.manual ? 'ja' : '', t.link ? accName(t.link.split('|')[0]) + ' ' + fmtDate(t.link.split('|')[1]) : '', tripOf[t.id] || '', t.cat, t.acc, t.id, t.trip || ''])], [11, 24, 30, 12, 22, 20, 18, 60, 12, 8, 22, 18, 12, 12, 12, 10], [3, 8]), 'Buchungen');
+  const per = ms.map(m => sums(txs.filter(t => t.date.startsWith(m))));
+  const r2 = v => Math.round(v * 100) / 100;
+
+  // ---- Übersicht (Dashboard) ----
+  {
+    const rows = [['Monat', 'Einnahmen', 'Ausgaben', 'Investiert & gespart', 'Überschuss', 'Sparquote']];
+    ms.slice().reverse().forEach(m => { const s = per[ms.indexOf(m)]; rows.push([mLong(m), r2(s.inc), r2(s.exp), r2(s.save), r2(s.net), s.rate == null || s.rate < -1 ? '' : Math.round(s.rate * 1000) / 1000]); });
+    const T = sums(txs); rows.push(['Gesamt', r2(T.inc), r2(T.exp), r2(T.save), r2(T.net), T.rate == null ? '' : Math.round(T.rate * 1000) / 1000]);
+    const top = 3;
+    const all = [['Finanzen'], ['Stand ' + fmtStamp(stamp) + ' · ' + txs.length + ' Buchungen · ' + accList().length + ' Konten'], [], ...rows, [], ['Konto', 'Bank', 'Kontostand', 'Stand vom'], ...accList().map(a => { const b = curBal(a.id); return [a.name, a.bank || '', b ? b.v : '', b ? fmtDate(b.d) : '']; })];
+    const ws = X.utils.aoa_to_sheet(all);
+    ws['!cols'] = [{ wch: 32 }, { wch: 20 }, { wch: 15 }, { wch: 20 }, { wch: 15 }, { wch: 12 }];
+    ws['!merges'] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: 5 } }, { s: { r: 1, c: 0 }, e: { r: 1, c: 5 } }];
+    ws['!rows'] = [{ hpt: 34 }, { hpt: 18 }];
+    put(ws, 0, 0, 'Finanzen', { font: { bold: true, sz: 22, name: 'Calibri', color: { rgb: 'FFFFFF' } }, fill: solid('111214'), alignment: { vertical: 'center' } });
+    for (let c = 1; c < 6; c++) put(ws, 0, c, '', { fill: solid('111214') });
+    put(ws, 1, 0, all[1][0], { font: { sz: 10, name: 'Calibri', color: { rgb: 'FFFFFF' } }, fill: solid('FF4F00') });
+    for (let c = 1; c < 6; c++) put(ws, 1, c, '', { fill: solid('FF4F00') });
+    for (let c = 0; c < 6; c++) put(ws, top, c, rows[0][c], HEAD);
+    for (let i = 1; i < rows.length; i++) {
+      const r = top + i, last = i === rows.length - 1;
+      for (let c = 0; c < 6; c++) {
+        const st = JSON.parse(JSON.stringify(BASE));
+        if (last) { st.font.bold = true; st.fill = solid('E9EAEC'); st.border = { top: { style: 'medium', color: { rgb: '111214' } } }; }
+        else if (i % 2 === 0) st.fill = solid('F6F6F7');
+        if (c >= 1 && c <= 4) { st.numFmt = MONEY; st.alignment = { horizontal: 'right' }; }
+        if (c === 1) st.font.color = { rgb: '0F8A54' };
+        if (c === 2) st.font.color = { rgb: 'D23A0C' };
+        if (c === 5) { st.numFmt = '0%'; st.alignment = { horizontal: 'right' }; }
+        const cl = put(ws, r, c, rows[i][c], st); if (st.numFmt) cl.z = st.numFmt;
+      }
+    }
+    const kr = top + rows.length + 1;
+    for (let c = 0; c < 4; c++) put(ws, kr, c, all[kr][c], HEAD);
+    accList().forEach((a, i) => { for (let c = 0; c < 4; c++) { const st = JSON.parse(JSON.stringify(BASE)); if (c === 0) { st.border = { left: { style: 'thick', color: { rgb: String(a.color).replace('#', '').toUpperCase() } }, bottom: thin }; st.font.bold = true; } if (c === 2) { st.numFmt = MONEY; st.alignment = { horizontal: 'right' }; } const cl = put(ws, kr + 1 + i, c, all[kr + 1 + i][c], st); if (st.numFmt) cl.z = st.numFmt; } });
+    X.utils.book_append_sheet(wb, ws, 'Übersicht');
+  }
+
+  // ---- Monatsübersicht: Kategorien × Monate ----
+  {
+    const cell = {}; for (const t of txs) { const k = t.cat + '|' + t.date.slice(0, 7); cell[k] = (cell[k] || 0) + t.amount; }
+    const rows = [['Kategorie', ...ms.map(m => mShort(m) + ' ' + m.slice(2, 4)), 'Summe', 'Ø Monat']];
+    const meta = [{ head: true }];
+    for (const [kind, label] of [['in', 'Einnahmen'], ['out', 'Ausgaben'], ['save', 'Investieren & Sparen'], ['transfer', 'Umbuchungen']]) {
+      const cs = cats().filter(c => c.kind === kind && ms.some(m => cell[c.id + '|' + m]));
+      if (!cs.length) continue;
+      rows.push([label, ...ms.map(() => ''), '', '']); meta.push({ section: true });
+      for (const c of cs) { const vals = ms.map(m => r2(cell[c.id + '|' + m] || 0)); const tot = r2(vals.reduce((a, b) => a + b, 0)); rows.push([c.name, ...vals.map(v => v || ''), tot, r2(tot / ms.length)]); meta.push({ cat: c }); }
+    }
+    rows.push(['Überschuss', ...per.map(s => r2(s.net)), r2(per.reduce((a, s) => a + s.net, 0)), r2(per.reduce((a, s) => a + s.net, 0) / (ms.length || 1))]); meta.push({ total: true });
+    const ws = X.utils.aoa_to_sheet(rows);
+    ws['!cols'] = [{ wch: 30 }, ...ms.map(() => ({ wch: 12 })), { wch: 13 }, { wch: 12 }];
+    const W = rows[0].length;
+    rows.forEach((row, r) => { for (let c = 0; c < W; c++) {
+      const md = meta[r]; let st;
+      if (md.head) st = HEAD;
+      else if (md.section) st = { font: { bold: true, name: 'Calibri', sz: 12, color: { rgb: '111214' } }, fill: solid('E9EAEC'), border: { top: thin } };
+      else if (md.total) st = { font: { bold: true, name: 'Calibri', sz: 12, color: { rgb: 'FFFFFF' } }, fill: solid('FF4F00'), border: { top: { style: 'medium', color: { rgb: '111214' } } } };
+      else { st = JSON.parse(JSON.stringify(BASE)); if (c === 0) { st.fill = solid(tint(md.cat.color, 0.7)); st.border = { left: { style: 'thick', color: { rgb: String(md.cat.color).replace('#', '').toUpperCase() } }, bottom: thin }; } if (c >= W - 2) st.font.bold = true; }
+      if (c > 0 && !md.head) { st = Object.assign({}, st, { numFmt: md.total ? '#,##0.00 "€";-#,##0.00 "€"' : MONEY, alignment: { horizontal: 'right' } }); }
+      const cl = put(ws, r, c, row[c], st); if (st.numFmt && typeof cl.v === 'number') cl.z = st.numFmt;
+    } });
+    X.utils.book_append_sheet(wb, ws, 'Monatsübersicht');
+  }
+
+  // ---- Buchungen ----
+  {
+    const rows = [['Datum', 'Konto', 'Empfänger', 'Betrag', 'Kategorie', 'Notiz', 'Art', 'Verwendungszweck', 'Saldo', 'Von Hand', 'Umbuchung mit', 'Reise', 'KategorieID', 'KontoID', 'ID', 'ReiseID'],
+      ...allTx().map(t => [fmtDate(t.date), accName(t.acc), t.payee, t.amount, catById(t.cat).name, t.note || '', t.type || '', t.text || '', t.saldo ?? '', t.manual ? 'ja' : '', t.link ? accName(t.link.split('|')[0]) + ' ' + fmtDate(t.link.split('|')[1]) : '', tripOf[t.id] || '', t.cat, t.acc, t.id, t.trip || ''])];
+    const ws = sh(rows, [11, 22, 30, 13, 24, 20, 18, 60, 13, 9, 22, 16, 12, 12, 12, 10], [3, 8], { mute: [12, 13, 14, 15] });
+    allTx().forEach((t, i) => { const c = catById(t.cat); put(ws, i + 1, 4, c.name, { fill: solid(tint(c.color, 0.72)), font: { name: 'Calibri', sz: 11, color: { rgb: '111214' } } }); const a = D.accounts[t.acc]; if (a) put(ws, i + 1, 1, a.name, { border: { left: { style: 'thick', color: { rgb: String(a.color).replace('#', '').toUpperCase() } }, bottom: thin } }); if (t.amount > 0) put(ws, i + 1, 3, t.amount, { font: { name: 'Calibri', sz: 11, color: { rgb: '0F8A54' }, bold: true } }); });
+    X.utils.book_append_sheet(wb, ws, 'Buchungen');
+  }
   X.utils.book_append_sheet(wb, sh([['KontoID', 'Name', 'Bank', 'IBAN', 'Farbe', 'Kontostand', 'Stand vom'], ...accList().map(a => { const b = curBal(a.id); return [a.id, a.name, a.bank || '', a.iban || '', a.color, b ? b.v : '', b ? fmtDate(b.d) : '']; })], [12, 30, 24, 26, 10, 14, 12], [5]), 'Konten');
   X.utils.book_append_sheet(wb, sh([['KontoID', 'Datum', 'Saldo', 'Typ'], ...D.balances.map(b => [b.acc, fmtDate(b.date), b.value, b.end ? 'Ende' : 'Anfang'])], [12, 12, 14, 8], [2]), 'Salden');
   X.utils.book_append_sheet(wb, sh([['KategorieID', 'Name', 'Art', 'Farbe'], ...cats().map(c => [c.id, c.name, c.kind, c.color])], [14, 30, 10, 10]), 'Kategorien');
   X.utils.book_append_sheet(wb, sh([['Suchbegriff', 'IBAN', 'KategorieID', 'Kategorie'], ...(D.settings.rules || []).map(r => [r.k || '', r.iban || '', r.c, catById(r.c).name])], [24, 26, 14, 26]), 'Regeln');
-  X.utils.book_append_sheet(wb, sh([['Feld', 'Wert'], ['Zuletzt aktualisiert', stamp], ['Format', 'finanzen-app-1'], ['Eigene Namen', (D.settings.ownNames || []).join(', ')], ['Gelöschte Buchungen', D.deleted.join(',')], ['Wechselkurse', JSON.stringify(D.settings.rates || {})], ['Reisen', JSON.stringify(D.settings.trips || [])]], [22, 60]), 'Info');
-  const buf = X.write(wb, { type: 'array', bookType: 'xlsx' });
+  X.utils.book_append_sheet(wb, sh([['Feld', 'Wert'], ['Zuletzt aktualisiert', stamp], ['Format', 'finanzen-app-1'], ['Eigene Namen', (D.settings.ownNames || []).join(', ')], ['Gelöschte Buchungen', D.deleted.join(',')], ['Wechselkurse', JSON.stringify(D.settings.rates || {})], ['Reisen', JSON.stringify(D.settings.trips || [])]], [22, 60], [], { noFilter: true }), 'Info');
+  const buf = X.write(wb, { type: 'array', bookType: 'xlsx', cellStyles: true });
   const name = 'Finanzen ' + today() + '.xlsx';
   const blob = new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
   if (!dl) {
@@ -941,7 +1095,7 @@ async function openExcel(file) {
     if (!wb.Sheets['Buchungen'] || !wb.Sheets['Info']) throw new Error('Das ist keine Datei dieser App.');
     const nd = blank();
     const isoD = s => { if (typeof s === 'number') { const d = X.SSF.parse_date_code(s); return d.y + '-' + String(d.m).padStart(2, '0') + '-' + String(d.d).padStart(2, '0'); } const m = String(s).match(/(\d{2})\.(\d{2})\.(\d{4})/); return m ? `${m[3]}-${m[2]}-${m[1]}` : String(s).slice(0, 10); };
-    const cs = rows('Kategorien'); if (cs.length) nd.settings.cats = cs.map(r => ({ id: String(r.KategorieID), name: String(r.Name), kind: String(r.Art), color: String(r.Farbe) }));
+    const cs = rows('Kategorien'); if (cs.length) nd.settings.cats = cs.map(r => ({ id: String(r.KategorieID), name: String(r.Name), kind: String(r.Art), color: String(r.Farbe), custom: !DEFAULT_CATS.some(d => d.id === String(r.KategorieID)) }));
     for (const c of DEFAULT_CATS) if (!nd.settings.cats.some(x => x.id === c.id)) nd.settings.cats.push(Object.assign({}, c));
     rows('Konten').forEach((r, i) => nd.accounts[r.KontoID] = { id: String(r.KontoID), name: String(r.Name), bank: String(r.Bank || ''), iban: String(r.IBAN || ''), color: String(r.Farbe || ACC_COLORS[i % 8]), order: i });
     for (const r of rows('Buchungen')) { if (!r.ID) continue; const t = { id: String(r.ID), acc: String(r.KontoID), date: isoD(r.Datum), type: String(r.Art || ''), payee: String(r['Empfänger'] || ''), text: String(r.Verwendungszweck || ''), amount: Number(r.Betrag) || 0, cat: String(r.KategorieID || ''), manual: r['Von Hand'] === 'ja', note: String(r.Notiz || ''), link: '', trip: String(r.ReiseID || '') }; if (r.Saldo !== '' && r.Saldo != null) t.saldo = Number(r.Saldo); nd.tx[t.id] = t; }
@@ -968,6 +1122,8 @@ document.addEventListener('click', e => {
   const ac = e.target.closest('[data-acct]'); if (ac) { UI.acct = ac.dataset.acct; render(); return; }
   const ch = e.target.closest('[data-cat]'); if (ch) { UI.cat = ch.dataset.cat; render(); return; }
   const sc = e.target.closest('[data-showcat]'); if (sc) { UI.cat = sc.dataset.showcat; location.hash = 'liste'; return; }
+  const pv = e.target.closest('[data-pdfview]'); if (pv) { viewPdf(pv.dataset.pdfview); return; }
+  const pd = e.target.closest('[data-pdfdel]'); if (pd) { const id = pd.dataset.pdfdel; if (confirmKey !== 'pdf' + id) { confirmKey = 'pdf' + id; pd.textContent = 'Wirklich?'; pd.classList.add('pri'); return; } confirmKey = null; deletePdf(id).then(() => { render(); toast('Auszug gelöscht – die Buchungen bleiben erhalten'); }).catch(err => toast('Löschen fehlgeschlagen: ' + err.message)); return; }
   const tp = e.target.closest('[data-trip]'); if (tp) { UI.trip = tp.dataset.trip; location.hash = 'reise'; return; }
   const ed = e.target.closest('[data-edit]'); if (ed) { editSheet(ed.dataset.edit); return; }
   const qc = e.target.closest('[data-qcat]'); if (qc) { const id = $('#view').dataset.tx; const n = assign(id, qc.dataset.qcat, $('#always')?.checked); touch(n); if (n > 1) toast(`${n} Buchungen zugeordnet`); return; }
@@ -1023,7 +1179,27 @@ document.addEventListener('click', e => {
     closeSheet(); touch(); toast(cur === 'EUR' ? 'Hinzugefügt' : `Hinzugefügt: ${raw} ${cur} = ${eur(amt)}`);
   }
   if (act === 'saveOwn') { D.settings.ownNames = $('#own').value.split(',').map(s => s.trim()).filter(Boolean); const n = reapply(); touch(); toast(n ? `${n} Buchungen als Umbuchung erkannt` : 'Übernommen'); }
-  if (act === 'delRule') { D.settings.rules.splice(+b.dataset.i, 1); touch(); }
+  if (act === 'delRule') { D.settings.rules.splice(+b.dataset.i, 1); reapply(); touch(); toast('Regel gelöscht'); }
+  if (act === 'addRuleM') {
+    const raw = $('#rK').value.trim(); if (!raw) { toast('Bitte einen Begriff oder eine IBAN eingeben'); return; }
+    const ibx = raw.replace(/\s/g, '').toUpperCase(), isIb = /^[A-Z]{2}\d{2}[A-Z0-9]{10,30}$/.test(ibx);
+    const rule = Object.assign(isIb ? { iban: ibx } : { k: raw.toLowerCase() }, { c: $('#rC').value }, $('#rDir').value ? { dir: $('#rDir').value } : {}, $('#rAcc').value ? { acc: $('#rAcc').value } : {});
+    addRule(rule);
+    // auch bereits von Hand zugeordnete Buchungen, die genau passen, nicht anfassen – nur automatische
+    const n = reapply(); touch(); toast(`Regel angelegt · ${n} Buchung${n === 1 ? '' : 'en'} neu zugeordnet`);
+  }
+  if (act === 'addCat') {
+    const name = $('#ncN').value.trim(); if (!name) { toast('Bitte einen Namen eingeben'); return; }
+    if (cats().some(c => c.name.toLowerCase() === name.toLowerCase())) { toast('Diese Kategorie gibt es schon'); return; }
+    D.settings.cats.push({ id: 'c' + hash(name + Date.now()), name, kind: $('#ncK').value, color: $('#ncC').value, custom: true }); touch(); toast('Kategorie „' + name + '“ hinzugefügt');
+  }
+  if (act === 'delCat') {
+    const id = b.dataset.id; if (confirmKey !== 'cat' + id) { confirmKey = 'cat' + id; b.textContent = 'Löschen?'; b.classList.add('pri'); return; } confirmKey = null;
+    const c = catById(id); const fallback = c.kind === 'in' ? 'sonst_ein' : 'sonstiges';
+    for (const t of Object.values(D.tx)) if (t.cat === id) { t.cat = fallback; t.manual = false; }
+    D.settings.cats = D.settings.cats.filter(x => x.id !== id); D.settings.rules = (D.settings.rules || []).filter(x => x.c !== id);
+    reapply(); touch(); toast('Kategorie gelöscht – Buchungen wieder automatisch zugeordnet');
+  }
   if (act === 'delAcc') { if (confirmKey !== 'acc' + b.dataset.id) { confirmKey = 'acc' + b.dataset.id; b.textContent = 'Wirklich? Auch alle Buchungen'; b.classList.add('pri'); return; } confirmKey = null; const id = b.dataset.id; for (const t of Object.values(D.tx)) if (t.acc === id) delete D.tx[t.id]; D.balances = D.balances.filter(x => x.acc !== id); delete D.accounts[id]; reapply(); touch(); }
   if (act === 'reset') { if (confirmKey !== 'reset') { confirmKey = 'reset'; b.textContent = dirty ? `${dirty} ungespeicherte Änderungen gehen verloren – nochmal tippen` : 'Wirklich leeren?'; b.classList.add('pri'); return; } confirmKey = null; D = blank(); dirty = 0; saveDraft(); render(); toast('App geleert'); }
 });
@@ -1032,10 +1208,13 @@ document.addEventListener('change', e => {
   if (t.id === 'pdfIn') { importPdfs(t.files); t.value = ''; }
   if (t.id === 'xlsIn') { if (t.files[0]) openExcel(t.files[0]); t.value = ''; }
   if (t.id === 'always') UI.always = t.checked;
+  if (t.dataset.catf) { const c = cats().find(x => x.id === t.dataset.id); const v = t.value.trim(); if (c && v && c[t.dataset.catf] !== v) { c[t.dataset.catf] = v; touch(); } return; }
+  if (t.id === 'keepPdf') { D.settings.keepPdf = t.checked; saveDraft(); toast(t.checked ? 'Neue Auszüge werden aufbewahrt' : 'Neue Auszüge werden nicht mehr aufbewahrt'); }
   if (t.id === 'nC') { $('#rateRow').hidden = t.value === 'EUR'; if (t.value !== 'EUR') loadRate(t.value); }
   if (t.dataset.pend) { const r = UI.pending[+t.dataset.i]; r[t.dataset.pend] = t.value; if (t.dataset.pend === 'acc') importSheet(); }
   if (t.dataset.accf) { const a = D.accounts[t.dataset.id]; if (!a) return; const v = t.dataset.accf === 'iban' ? t.value.replace(/\s/g, '').toUpperCase() : t.value.trim(); if (!v && t.dataset.accf === 'name') return; if (a[t.dataset.accf] !== v) { a[t.dataset.accf] = v; if (t.dataset.accf === 'iban') reapply(); touch(); } }
 });
+let rT; document.addEventListener('input', e => { if (e.target.id === 'rK') { clearTimeout(rT); rT = setTimeout(() => { const raw = e.target.value.trim().toLowerCase(), el = $('#rPrev'); if (!el) return; if (!raw) { el.textContent = ''; return; } const ibx = raw.replace(/\s/g, '').toUpperCase(); const n = Object.values(D.tx).filter(t => ((t.payee || '') + ' ' + (t.text || '')).toLowerCase().includes(raw) || (ibx.length > 8 && cpIban(t) === ibx)).length; el.textContent = n ? `Passt auf ${n} vorhandene Buchung${n === 1 ? '' : 'en'}` : 'Passt noch auf keine Buchung'; }, 200); } });
 let qT; document.addEventListener('input', e => { if (e.target.id === 'q') { UI.q = e.target.value; clearTimeout(qT); qT = setTimeout(() => { const p = e.target.selectionStart; render(); const q = $('#q'); if (q) { q.focus(); try { q.setSelectionRange(p, p); } catch (x) { } } }, 250); } });
 
 const route = () => { const h = location.hash.slice(1); UI.tab = ['home', 'liste', 'zuordnen', 'mehr', 'reise'].includes(h) ? h : 'home'; if (h !== 'liste') { UI.q = ''; } scrollTo(0, 0); render(); };
@@ -1048,7 +1227,8 @@ const start = d => {
   const latest = allTx()[0]?.date.slice(0, 7);
   Object.assign(UI, { mode: d?.mode || 'month', month: d?.month || latest || ymNow(), year: d?.year || (latest || ymNow()).slice(0, 4), acct: d?.acct || 'all', cat: d?.cat || '', trip: d?.trip || null });
   route();
-  if (dirty) toast(`${dirty} ungespeicherte Änderungen vom letzten Mal`, { label: 'Speichern', run: saveExcel });
+  loadPdfMeta().then(() => { if (UI.tab === 'mehr') render(); });
+  if (dirty) toast(`${dirty} ungespeicherte Änderung${dirty > 1 ? 'en' : ''} vom letzten Mal`, { label: 'Speichern', run: saveExcel });
 };
 hot?.ready ? hot.ready(start) : start(hot?.data ?? {});
 if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => { });
