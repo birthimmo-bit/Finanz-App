@@ -1,0 +1,27 @@
+FINANZEN – als echte App aufs Android-Handy (einmalig, ca. 5 Minuten am Laptop)
+
+1) Kostenloses Konto auf https://github.com anlegen (falls noch keins).
+2) Oben rechts "+" -> "New repository". Name z. B.: finanzen
+   Sichtbarkeit: Public (nur der App-Code ist öffentlich, NICHT deine Daten –
+   die bleiben immer nur auf deinem Handy). -> "Create repository".
+3) Auf der neuen Seite: "uploading an existing file" anklicken.
+   Den INHALT dieses entpackten Ordners hineinziehen (index.html, sw.js,
+   manifest.webmanifest und die Ordner lib und icons) -> "Commit changes".
+4) Im Repository: "Settings" -> links "Pages" -> unter "Branch" "main" und
+   "/ (root)" wählen -> "Save". Nach 1–2 Minuten steht oben die Adresse,
+   z. B. https://DEINNAME.github.io/finanzen/
+5) Auf dem Handy diese Adresse in CHROME öffnen -> Menü ⋮ -> "App installieren"
+   (bzw. "Installieren und Verknüpfung erstellen") -> "Installieren".
+   Jetzt ist "Finanzen" eine echte App in deiner App-Übersicht, ohne Chrome-Leiste,
+   und funktioniert auch offline.
+
+Daten & Sicherung:
+- Alles, was du einträgst, bleibt nur in der App auf deinem Handy.
+- "Speichern" legt eine Excel-Datei in "Downloads" ab = deine Sicherung.
+  Auf neuem Handy: App installieren -> "Mehr" -> "Excel-Datei öffnen".
+- Wenn du die App-Daten in den Android-Einstellungen löschst oder Chrome-
+  Websitedaten für die Adresse leerst, ist der Stand auf dem Handy weg –
+  dann einfach die letzte Excel-Datei wieder öffnen.
+
+Updates: Wenn du eine neue index.html von Claude bekommst, lade sie im
+Repository hoch (gleicher Name, ersetzen). Die App holt sie beim nächsten Start.
