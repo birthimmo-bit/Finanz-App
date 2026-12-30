@@ -439,7 +439,7 @@ const today = () => new Date().toLocaleDateString('sv');
 const ymNow = () => today().slice(0, 7);
 const addM = (ym, k) => { let y = +ym.slice(0, 4), m = +ym.slice(5, 7) - 1 + k; y += Math.floor(m / 12); m = ((m % 12) + 12) % 12; return y + '-' + String(m + 1).padStart(2, '0'); };
 const fmtStamp = iso => { if (!iso) return ''; const d = new Date(iso); return d.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: '2-digit' }) + ', ' + d.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }); };
-const APPV = 'v10';
+const APPV = 'v12';
 const ACC_COLORS = ['#ff4f00', '#1240e0', '#0f9d6b', '#b23bd1', '#e0a100', '#00a3c4', '#d1355b', '#5b6b7f'];
 
 const DEFAULT_CATS = [
@@ -712,7 +712,7 @@ function txRow(t) {
   const c = catById(t.cat), a = D.accounts[t.acc];
   return `<button class="tx" data-edit="${esc(t.id)}"><span class="ic" style="background:${esc(c.color)}">${esc((t.payee || '?').trim().charAt(0).toUpperCase())}</span>
     <span style="min-width:0"><div class="p">${esc(t.payee || t.type)}</div><div class="s">${esc(c.name)}${accList().length > 1 ? ' · ' + esc(a?.name || '') : ''}${t.note ? ' · ' + esc(t.note) : ''}${t.link ? ' · ↔ Umbuchung' : ''}${foreignOf(t) ? ' · ' + esc(foreignOf(t)) : ''}</div></span>
-    <span class="a num ${t.amount >= 0 ? 'in' : ''}">${t.amount >= 0 ? '+' : ''}${eur(t.amount)}</span></button>`;
+    <span class="a num ${t.amount >= 0 ? 'in' : ''}">${t.amount >= 0 ? '+' : ''}${eur(t.amount)}${shareOf(t.acc) < 1 && catById(t.cat).kind !== 'transfer' ? `<div class="tiny mute" style="font-weight:400">dein Anteil ${eur(t.amount * shareOf(t.acc))}</div>` : ''}</span></button>`;
 }
 
 function vList(v) {
@@ -720,11 +720,12 @@ function vList(v) {
   const q = UI.q.toLowerCase();
   const txs = allTx().filter(inScope).filter(t => (!UI.cat || t.cat === UI.cat) && (!q || ((t.payee || '') + ' ' + (t.text || '') + ' ' + (t.note || '')).toLowerCase().includes(q)));
   const days = {}; for (const t of txs) (days[t.date] ||= []).push(t);
-  const usedCats = cats().filter(c => allTx().filter(inScope).some(t => t.cat === c.id));
+  const scoped = allTx().filter(inScope); const usedSet = new Set(scoped.map(t => t.cat));
+  const usedCats = [...cats().filter(c => usedSet.has(c.id)), ...cats().filter(c => !usedSet.has(c.id))];
   const sum = txs.reduce((x, t) => x + t.amount, 0);
   v.innerHTML = scopeBar() + `<div class="search"><input id="q" type="search" placeholder="Suchen …" value="${esc(UI.q)}" aria-label="Buchungen durchsuchen"></div>
-    <div class="chips"><button class="chip" data-cat="" aria-pressed="${!UI.cat}">Alle</button>${usedCats.map(c => `<button class="chip" data-cat="${esc(c.id)}" aria-pressed="${UI.cat === c.id}"><span class="dot" style="background:${esc(c.color)}"></span>${esc(c.name)}</button>`).join('')}</div>
-    <div class="tiny mute" style="margin:4px 4px 0">${txs.length} Buchungen · Summe <span class="num ${sum >= 0 ? 'in' : 'out'}">${eur(sum)}</span></div>
+    <div class="chips"><button class="chip" data-cat="" aria-pressed="${!UI.cat}">Alle</button>${usedCats.map(c => `<button class="chip" data-cat="${esc(c.id)}" aria-pressed="${UI.cat === c.id}" style="${usedSet.has(c.id) || UI.cat === c.id ? '' : 'opacity:.45'}"><span class="dot" style="background:${esc(c.color)}"></span>${esc(c.name)}</button>`).join('')}</div>
+    <div class="tiny mute" style="margin:4px 4px 0">${txs.length} Buchungen · Summe <span class="num ${sum >= 0 ? 'in' : 'out'}">${eur(sum)}</span>${txs.some(t => shareOf(t.acc) < 1) ? ` · dein Anteil <span class="num">${eur(txs.reduce((x, t) => x + t.amount * shareOf(t.acc), 0))}</span>` : ''}</div>
     ${Object.keys(days).slice(0, 120).map(d => `<div class="day"><span>${new Date(d + 'T12:00').toLocaleDateString('de-DE', { weekday: 'short', day: '2-digit', month: 'long' })}</span><span class="num">${eur(days[d].reduce((x, t) => x + t.amount, 0))}</span></div>${days[d].map(txRow).join('')}`).join('') || '<p class="mute empty">Nichts gefunden.</p>'}`;
 }
 
@@ -836,6 +837,7 @@ function editSheet(id) {
   const t = D.tx[id]; if (!t) return; UI.edit = id;
   const ib = cpIban(t), key = ruleKey(t);
   openSheet(`<div class="row" style="justify-content:space-between"><h2 style="font-size:20px">${esc(t.payee)}</h2><span class="num ${t.amount >= 0 ? 'in' : ''}" style="font-size:20px">${eur(t.amount)}</span></div>
+    ${shareOf(t.acc) < 1 ? `<div class="small" style="margin-top:4px">Gemeinschaftskonto · dein Anteil (${Math.round(shareOf(t.acc) * 100)} %): <b class="num">${eur(t.amount * shareOf(t.acc))}</b></div>` : ''}
     <p class="tiny mute" style="overflow-wrap:anywhere;margin:6px 0 12px">${fmtDate(t.date)} · ${esc(D.accounts[t.acc]?.name || '')}${t.link ? ' · ↔ Gegenbuchung ' + esc(D.accounts[t.link.split('|')[0]]?.name || '') + ' am ' + fmtDate(t.link.split('|')[1]) : ''}<br>${esc(t.text)}</p>
     <div class="tiny mute" style="margin-bottom:6px">Kategorie</div>
     ${catGrid(t.cat, 'data-ecat')}
@@ -924,9 +926,14 @@ function importSheet() {
     if (!r.tx.length) return `<div class="card sec"><b class="small">${esc(r.file)}</b><p class="small out">Keine Buchungen erkannt${r.error ? ' – ' + esc(r.error) : ''}. Bitte den digitalen Auszug aus dem Online-Banking nehmen, keinen Scan.</p></div>`;
     const ds = r.tx.map(t => t.date).sort();
     let dup = 0;
+    // gleiche Buchungen schon in einem ANDEREN Konto?
+    const sig = t => t.date + '|' + Math.round(t.amount * 100) + '|' + (t.text || '').slice(0, 60);
+    const other = {}; for (const t of Object.values(D.tx)) if (t.acc !== r.acc) other[sig(t)] = t.acc;
+    const cross = r.tx.filter(t => other[sig(t)]); const crossAcc = cross.length ? D.accounts[other[sig(cross[0])]]?.name : '';
     if (r.acc !== 'new') { const seen = {}; for (const t of r.tx) { const k = t.date + t.amount + t.text; seen[k] = (seen[k] || 0) + 1; const id = txIdFor(r.acc, t, seen[k]); if (D.tx[id] || D.deleted.includes(id)) dup++; } }
     return `<div class="card sec"><div class="small" style="font-weight:500;overflow-wrap:anywhere">${esc(r.file)}</div>
       <div class="tiny mute">${esc(r.bank || 'Bank unbekannt')} · ${fmtDate(ds[0])} – ${fmtDate(ds[ds.length - 1])} · ${r.tx.length} Buchungen${dup ? ` · <b>${dup} schon da</b>` : ''}</div>
+      ${cross.length >= Math.max(2, r.tx.length / 2) ? `<div class="small" style="margin:8px 0;padding:10px 12px;border-radius:12px;background:color-mix(in srgb,var(--acc) 15%,transparent);border:1px solid var(--acc)"><b>⚠ Achtung:</b> ${cross.length} dieser Buchungen sind schon im Konto <b>${esc(crossAcc || 'einem anderen Konto')}</b>. Wenn das derselbe Auszug ist, wähle unten dieses Konto – sonst werden sie doppelt gezählt.</div>` : ''}
       ${dup && dup === r.tx.length ? '<div class="small" style="margin:8px 0;padding:10px 12px;border-radius:12px;background:var(--soft)"><b>Schon importiert:</b> Alle Buchungen dieses Auszugs sind bereits in der App. Es wird nichts doppelt übernommen.</div>' : dup ? `<div class="small" style="margin:8px 0;padding:10px 12px;border-radius:12px;background:var(--soft)">${dup} von ${r.tx.length} Buchungen sind schon in der App und werden übersprungen. Neu: <b>${r.tx.length - dup}</b></div>` : ''}
       ${r.check === false ? (() => { const d = r.diag || {}; const txt = `Diagnose ${APPV} · ${r.bank} · ${r.pages} Seiten · ${r.tx.length} Buchungen · Abweichung ${r.diff} € · Kopfzeilen ${d.headers ?? '-'} · Starts ${d.starts ?? '-'} · ohne Monat ${d.noMonth ?? '-'} · ohne Betrag ${d.noAmt ?? '-'} · Monate ${Object.entries(d.months || {}).map(([k, v]) => k + ':' + v).join(' ')} · unbekannt ${Object.entries(d.unknownDate || {}).map(([k, v]) => k + ':' + v).join(' ') || '-'} · x ${(d.dateX || []).slice(0, 4).join(',')} · getrennt ${d.split ?? '-'} · Kette ${d.chainOk ?? '-'}/${d.chainFix ?? '-'}/${d.guess ?? '-'}/${d.saldoOnly ?? '-'} · sx ${(d.salX || []).join(',')}`; return `<details style="margin:6px 0"><summary class="tiny" style="cursor:pointer;padding:6px 0">Diagnose für Claude anzeigen</summary><div class="tiny mute" style="overflow-wrap:anywhere;margin:6px 0">${esc(txt)}</div><button class="tiny" data-copy="${esc(txt)}" style="min-height:36px">Diagnose kopieren</button><div class="tiny mute" style="margin-top:4px">Enthält nur Zählwerte und Monate – keine Namen, keine einzelnen Beträge.</div></details>`; })() : ''}
       <div class="tiny" style="margin:6px 0 10px">${r.check === true ? '<span class="in">✓ Saldo stimmt mit den Buchungen überein</span>' : r.check === false ? '<span class="out">⚠ Saldo passt nicht – bitte prüfen</span>' : '<span class="mute">Kein Saldo zur Prüfung</span>'}</div>
@@ -959,6 +966,7 @@ function doImport() {
     addBal(st, r.opening, false); addBal(en, r.closing, true);
   }
   reapply();
+  if (!allTx().some(t => t.date.startsWith(UI.month))) { const lm = allTx()[0]?.date.slice(0, 7); if (lm) { UI.month = lm; UI.year = lm.slice(0, 4); } }
   if (D.settings.keepPdf !== false) { const toStore = UI.pending.filter(r => r.tx.length && r.fileObj); (async () => { let n = 0; for (const r of toStore) { const ds = r.tx.map(t => t.date).sort(); try { if (await storePdf(r.fileObj, { bank: r.bank || '', acc: r.accFinal || '', from: r.periodStart || ds[0], to: r.periodEnd || ds[ds.length - 1] })) n++; } catch (e) { } } if (n && UI.tab === 'mehr') render(); })(); }
   UI.pending = []; closeSheet();
   if (added) { touch(1); toast(`${added} Buchungen übernommen`); if (queue().length) setTimeout(() => toast(`${queue().length} noch zuordnen`, { label: 'Jetzt', run: () => location.hash = 'zuordnen' }), 3300); }
