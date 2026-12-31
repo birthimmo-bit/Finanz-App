@@ -83,6 +83,7 @@ input,select{border:1px solid var(--line);background:var(--card);border-radius:1
 <div class="sheet" id="sheet" role="dialog" aria-modal="true"><div class="grab"></div><div class="wrap" id="sheetBody"></div></div>
 <div class="toast" id="toast"></div>
 <input type="file" id="pdfIn" accept="application/pdf,.pdf" multiple hidden>
+<input type="file" id="shotIn" accept="image/*" hidden>
 <input type="file" id="xlsIn" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
 
 <style>
@@ -116,7 +117,8 @@ input,select{border:1px solid var(--line);background:var(--card);border-radius:1
 .trend .bars i{display:block;flex:0 1 10px;min-width:1px;border-radius:3px 3px 1px 1px}
 .trend .col span{white-space:nowrap;font-size:11px;line-height:14px;min-height:14px}
 .kpis{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:12px;border-top:1px solid var(--line);padding-top:10px}.kpis .num{font-size:15px;font-weight:600}
-.seg.mini{margin:2px 0 4px;padding:3px}.seg.mini button{min-height:30px;padding:2px 10px;font-size:13px}
+.seg.mini{margin:2px 0 4px;padding:3px}
+[hidden]{display:none!important}.seg.mini button{min-height:30px;padding:2px 10px;font-size:13px}
 textarea{font:inherit;color:inherit;border:1px solid var(--line);background:var(--card);border-radius:12px;padding:10px 12px;width:100%;box-sizing:border-box}
 .empty{text-align:center;padding:34px 18px}
 .empty .big{font-size:28px;font-weight:500;margin-bottom:8px}
@@ -443,7 +445,9 @@ const today = () => new Date().toLocaleDateString('sv');
 const ymNow = () => today().slice(0, 7);
 const addM = (ym, k) => { let y = +ym.slice(0, 4), m = +ym.slice(5, 7) - 1 + k; y += Math.floor(m / 12); m = ((m % 12) + 12) % 12; return y + '-' + String(m + 1).padStart(2, '0'); };
 const fmtStamp = iso => { if (!iso) return ''; const d = new Date(iso); return d.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: '2-digit' }) + ', ' + d.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }); };
-const APPV = 'v13';
+const APPV = 'v14';
+const _tb = new URL('lib/tess/', location.href).href;
+const TESS = { main: _tb + 'tesseract.min.js', worker: _tb + 'worker.min.js', core: _tb, lang: _tb.replace(/\/$/, '') };
 const ACC_COLORS = ['#ff4f00', '#1240e0', '#0f9d6b', '#b23bd1', '#e0a100', '#00a3c4', '#d1355b', '#5b6b7f'];
 
 const DEFAULT_CATS = [
@@ -695,6 +699,81 @@ function lineChart(pts, opt = {}) {
     ${pts.filter(p => p.inv != null).length > 1 ? `<path d="${path('inv')}" fill="none" stroke="#9a9fa7" stroke-width="1.5" stroke-dasharray="5 4" vector-effect="non-scaling-stroke"/>` : ''}
     <path d="${path('v')}" fill="none" stroke="${c}" stroke-width="2.5" stroke-linejoin="round" vector-effect="non-scaling-stroke"/></svg>`;
 }
+/* Käufe/Verkäufe aus den Kontoauszügen */
+const TRADE_RE = /(buy trade|sell trade|savings plan execution|sparplanausf\S*|kauf|verkauf)\s+([A-Z]{2}[A-Z0-9]{9}\d)\s+(.+?),?\s+(?:quantity|anzahl|st\S*ck)\s*:?\s*([\d.,]+)/i;
+const qtyNum = s => { s = String(s); if (s.includes(',')) s = s.replace(/\./g, '').replace(',', '.'); return parseFloat(s) || 0; };
+function tradesOf(dep) {
+  const p = depById(dep), first = depots()[0];
+  if (!p || (!p.acc && p !== first)) return [];
+  const out = [];
+  for (const t of allTx().slice().reverse()) {
+    if (p.acc && t.acc !== p.acc) continue;
+    const mm = (t.text || '').match(TRADE_RE); if (!mm) continue;
+    out.push({ id: t.id, date: t.date, sell: /sell|verkauf/i.test(mm[1]), isin: mm[2], name: mm[3].replace(/\s+/g, ' ').trim(), qty: qtyNum(mm[4]), amt: Math.abs(t.amount) });
+  }
+  return out;
+}
+function holdings(dep, atDate) {
+  const base = snaps(dep).filter(s => (!atDate || s.date <= atDate) && (s.pos || []).some(x => x.isin && x.qty != null)).pop();
+  const h = {}; for (const x of base?.pos || []) if (x.isin && x.qty != null) h[x.isin] = { isin: x.isin, n: x.n, qty: x.qty, inv: x.inv ?? 0 };
+  let realized = 0; const unknown = [];
+  const trs = tradesOf(dep).filter(t => (!base || t.date > base.date) && (!atDate || t.date <= atDate));
+  for (const t of trs) {
+    if (!t.sell) { const x = h[t.isin] ||= { isin: t.isin, n: t.name, qty: 0, inv: 0 }; x.qty += t.qty; x.inv += t.amt; continue; }
+    const x = h[t.isin];
+    if (!x || x.qty <= 0) { unknown.push(t); continue; }
+    const frac = Math.min(1, t.qty / x.qty); realized += t.amt - x.inv * frac; x.inv *= 1 - frac; x.qty -= t.qty;
+    if (x.qty < 1e-6) delete h[t.isin];
+  }
+  const pos = Object.values(h).map(x => Object.assign(x, { qty: Math.round(x.qty * 1e6) / 1e6, inv: Math.round(x.inv * 100) / 100 }));
+  const divIsins = new Set(); for (const t of Object.values(D.tx)) { const mm = (t.text || '').match(/Dividend for ISIN ([A-Z]{2}[A-Z0-9]{9}\d)/i); if (mm && (!depById(dep)?.acc || t.acc === depById(dep).acc)) divIsins.add(mm[1]); }
+  const missing = [...divIsins].filter(i => !h[i]).length + new Set(unknown.map(t => t.isin)).size;
+  return { pos, inv: Math.round(pos.reduce((a, x) => a + x.inv, 0) * 100) / 100, base, trades: trs.length, realized, unknown, missing };
+}
+const nameKey = s => String(s || '').toLowerCase().replace(/[^a-zäöüß0-9 ]/g, ' ').split(/\s+/).filter(w => w.length >= 3 && !['inc', 'the', 'corp', 'aktie', 'ag'].includes(w));
+function matchHolding(name, pos) { const k = nameKey(name); if (!k.length) return null; return pos.find(x => nameKey(x.n)[0] === k[0]) || pos.find(x => nameKey(x.n).some(w => k.includes(w))) || null; }
+
+/* Screenshot lokal lesen (Texterkennung auf dem Handy, nichts wird hochgeladen) */
+let _tw = null;
+async function ocrWorker(onp) {
+  if (!window.Tesseract) await new Promise((res, rej) => { const s = document.createElement('script'); s.src = TESS.main; s.onload = res; s.onerror = () => rej(new Error('Texterkennung konnte nicht geladen werden')); document.head.appendChild(s); });
+  if (!_tw) _tw = Tesseract.createWorker('deu', 1, { workerPath: TESS.worker, corePath: TESS.core, langPath: TESS.lang, gzip: true, workerBlobURL: false, logger: x => onp?.(x) });
+  return _tw;
+}
+const AMT_RE = /([+\-−–]?)\s?(\d{1,3}(?:[.\s]\d{3})*,\d{2})\s?€/g;
+function parseShot(lines, H) {
+  const L = lines.map(l => ({ t: l.text.replace(/\s+/g, ' ').trim(), y: l.bbox.y0, h: l.bbox.y1 - l.bbox.y0 })).filter(l => l.t);
+  const withAmt = L.map(l => { const a = [...l.t.matchAll(AMT_RE)]; return Object.assign(l, { amts: a.map(x => ({ sign: x[1], v: numDE(x[2]), i: x.index })) }); }).filter(l => l.amts.length);
+  if (!withAmt.length) return null;
+  const top = withAmt.filter(l => l.y < H * 0.5 && !l.amts[0].sign);
+  const main = (top.length ? top : withAmt).slice().sort((a, b) => b.h - a.h)[0];
+  const skip = /^(depot|investments?|portfolio|watchlist|verfügbar|cash|guthaben|gesamt|summe|performance|rendite|heute|seit|1t|1w|1m|1j|max|kaufen|verkaufen|sparplan)/i;
+  const pos = [];
+  for (const l of withAmt) {
+    if (l === main || l.y <= main.y + main.h) continue;
+    const a = l.amts.find(x => !x.sign); if (!a) continue;
+    const name = l.t.slice(0, a.i).replace(/[^A-Za-zÄÖÜäöüß0-9 .&\-]/g, ' ').replace(/\s+/g, ' ').trim();
+    if (name.replace(/[^A-Za-zÄÖÜäöüß]/g, '').length < 3 || skip.test(name)) continue;
+    pos.push({ n: name, v: a.v });
+  }
+  const pl = withAmt.filter(l => l !== main && l.y > main.y && l.y < main.y + main.h * 4 && /%/.test(l.t)).sort((a, b) => a.y - b.y)[0];
+  let perf = null, perfSince = false;
+  if (pl) { const a = pl.amts[0]; perf = a.v * (/[-−–▼]/.test(a.sign + pl.t.slice(0, a.i)) ? -1 : 1); perfSince = /seit kauf|gesamt|max|all time|insgesamt/i.test(pl.t); }
+  return { value: main.amts[0].v, pos: pos.filter(x => !pl || x !== pl), perf, perfSince };
+}
+async function readShot(file) {
+  openSheet(`<h2 style="font-size:20px;margin-bottom:8px">Screenshot wird gelesen …</h2><p class="small mute">Die Texterkennung läuft hier auf deinem Handy. Der Screenshot wird nirgends hochgeladen. Beim ersten Mal dauert es etwas länger.</p><div class="small" id="ocrP" style="margin:12px 0">Starte …</div>`);
+  try {
+    const w = await ocrWorker(x => { const el = $('#ocrP'); if (el && x.status) el.textContent = ({ 'loading tesseract core': 'Lade Texterkennung', 'initializing tesseract': 'Starte', 'loading language traineddata': 'Lade deutsche Sprache', 'initializing api': 'Bereite vor', 'recognizing text': 'Lese Text' }[x.status] || x.status) + (x.progress ? ' · ' + Math.round(x.progress * 100) + ' %' : ''); });
+    const bmp = await createImageBitmap(file); const H = bmp.height; bmp.close?.();
+    const res = await (await w).recognize(file, {}, { blocks: true, text: true });
+    const lines = []; for (const b of res.data.blocks || []) for (const pa of b.paragraphs || []) for (const ln of pa.lines || []) lines.push(ln);
+    const got = parseShot(lines, H);
+    if (!got) { closeSheet(); toast('Im Screenshot habe ich keinen Betrag gefunden. Trag den Wert bitte von Hand ein.'); snapSheet(null); return; }
+    UI.shot = got; snapSheet(null, got);
+  } catch (e) { closeSheet(); toast('Texterkennung fehlgeschlagen: ' + e.message); }
+}
+
 function depHome() {
   const t = depTotal();
   if (!t) return `<button class="card sec" data-act="goDepot" style="width:100%;text-align:left;display:flex;gap:12px;align-items:center;border-style:dashed"><span style="font-size:24px">📈</span><span style="flex:1"><b>Aktien-Depot hinzufügen</b><div class="small mute">Trag deinen Depotwert ein, dann siehst du Gewinn, Verlauf und Gesamtvermögen.</div></span><span class="mute">›</span></button>`;
@@ -875,7 +954,19 @@ function depCard(p) {
       <div style="margin-top:8px">${pos.map((x, i) => { const gg = gv(x.v, x.inv); return `<div class="row" style="flex-wrap:nowrap;padding:8px 0;border-bottom:1px solid var(--line);gap:10px"><span class="dot" style="background:${POS_COLORS[i % POS_COLORS.length]};width:12px;height:12px;flex:none"></span><span style="flex:1;min-width:0"><div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(x.n)}</div><div class="tiny mute">${s.value ? Math.round(x.v / s.value * 100) : 0} % vom Depot${x.qty != null ? ' · ' + String(x.qty).replace('.', ',') + ' Stück' : ''}</div></span><span class="num" style="text-align:right">${eur0(x.v)}${gg ? `<div class="tiny ${gg.abs >= 0 ? 'in' : 'out'}">${sgnEur(gg.abs)}${gg.pct != null ? ' · ' + pctTxt(gg.pct) : ''}</div>` : ''}</span></div>`; }).join('')}</div>` : ''}
     <details style="margin-top:10px"><summary class="tiny mute" style="cursor:pointer;padding:6px 0">Depot bearbeiten</summary>
       <div class="row" style="flex-wrap:nowrap;margin-top:6px"><input type="color" value="${esc(p.color)}" data-depf="color" data-id="${esc(p.id)}" style="width:46px;padding:3px;flex:none" aria-label="Farbe"><input value="${esc(p.name)}" data-depf="name" data-id="${esc(p.id)}" aria-label="Depotname"></div>
+      <label class="field" style="margin-top:8px"><span>Käufe und Verkäufe kommen von Konto</span><select data-depf="acc" data-id="${esc(p.id)}"><option value="">${p === depots()[0] ? 'alle Konten' : 'keins'}</option>${accList().map(a => `<option value="${esc(a.id)}"${p.acc === a.id ? ' selected' : ''}>${esc(a.name)}</option>`).join('')}</select></label>
       <button class="ghost tiny" data-act="delDep" data-id="${esc(p.id)}" style="margin-top:6px;padding-left:0">Depot mit allen Ständen löschen</button></details>
+  </section>`;
+}
+function holdCard(p) {
+  const H = holdings(p.id); if (!H.pos.length && !H.trades && !H.missing) return '';
+  const ls = lastSnap(p.id), vOf = x => { const m2 = (ls?.pos || []).find(y => (y.isin && y.isin === x.isin) || (!y.isin && matchHolding(y.n, [x]))); return m2 ? m2.v : null; };
+  return `<section class="card sec"><h2>Bestand laut Käufen und Verkäufen</h2>
+    <p class="tiny mute" style="margin:-4px 0 8px">${esc(p.name)} · ${H.base ? 'Startbestand vom ' + fmtDate(H.base.date) + ' + ' : ''}${H.trades} Käufe/Verkäufe aus deinen Auszügen</p>
+    ${H.pos.sort((a, b) => b.inv - a.inv).map(x => { const v = vOf(x), g = v != null ? gv(v, x.inv) : null; return `<div class="row" style="flex-wrap:nowrap;padding:8px 0;border-bottom:1px solid var(--line);gap:10px"><span style="flex:1;min-width:0"><div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(x.n)}</div><div class="tiny mute">${String(x.qty).replace('.', ',')} Stück · Kaufwert ${eur(x.inv)}</div></span><span class="num" style="text-align:right">${v != null ? eur0(v) : '<span class="tiny mute">Wert offen</span>'}${g ? `<div class="tiny ${g.abs >= 0 ? 'in' : 'out'}">${pctTxt(g.pct)}</div>` : ''}</span></div>`; }).join('')}
+    <div class="row small" style="justify-content:space-between;margin-top:8px"><span>Kaufwert gesamt</span><b class="num">${eur(H.inv)}</b></div>
+    ${Math.abs(H.realized) > 0.005 ? `<div class="row tiny mute" style="justify-content:space-between"><span>Realisiert bei Verkäufen</span><span class="num ${H.realized >= 0 ? 'in' : 'out'}">${sgnEur(H.realized)}</span></div>` : ''}
+    ${H.missing ? `<div class="card" style="padding:12px;margin-top:10px;border-color:var(--acc)"><div class="small"><b>${H.missing} ${H.missing === 1 ? 'Wert' : 'Werte'} ohne Kaufdaten</b></div><div class="tiny mute" style="margin-top:4px">Du hast Dividenden oder Verkäufe von Aktien, deren Kauf vor deinem ersten eingelesenen Auszug lag. Damit Kaufwert und Gewinn stimmen, braucht die App einmal einen Startbestand mit Stückzahl und Kaufwert je Position, zum Beispiel als Code von Claude aus einem Screenshot deiner Positionen.</div></div>` : ''}
   </section>`;
 }
 function vDepot(v) {
@@ -890,22 +981,38 @@ function vDepot(v) {
       ${ser.length > 1 ? `<div style="margin-top:16px">${lineChart(ser, { c, h: 120 })}</div><div class="row lbl" style="justify-content:space-between;margin-top:6px;flex-wrap:nowrap"><span>${fmtDate(ser[0].d)}</span><span><span class="dot" style="background:${c}"></span> Wert${ser.filter(p => p.inv != null).length > 1 ? ' &nbsp;┄ investiert' : ''}</span><span>${fmtDate(ser[ser.length - 1].d)}</span></div>` : '<div class="lbl" style="margin-top:12px">Ab dem zweiten Stand siehst du hier den Verlauf.</div>'}`
     : `<div class="big" style="margin:8px 0">Noch kein Stand</div><div class="lbl">Trag einmal im Monat den Wert deines Depots ein. Dann siehst du hier Verlauf, Gewinn und Verlust, und das Depot zählt zu deinem Vermögen.</div>`}
   </section>
-  <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px"><button class="pri" data-act="snapNew">+ Stand eintragen</button><button data-act="snapPaste">Code einfügen</button></div>
-  <p class="tiny mute" style="margin:8px 4px">„Code einfügen“: Schick Claude einen Screenshot deines Depots, du bekommst einen kurzen Code zurück und fügst ihn hier ein. Der Screenshot läuft dabei über den Chat. Ohne Claude trägst du die Werte über „Stand eintragen“ selbst ein.</p>
+  <button class="pri" data-act="shot" style="width:100%;margin-top:12px;min-height:52px">📷 Screenshot vom Depot einlesen</button>
+  <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px"><button data-act="snapNew">+ Von Hand</button><button data-act="snapPaste">Code einfügen</button></div>
+  <p class="tiny mute" style="margin:8px 4px">Der Screenshot wird direkt auf deinem Handy gelesen und nirgends hochgeladen. Danach prüfst du die Werte und speicherst. Käufe und Verkäufe kennt die App aus deinen Kontoauszügen.</p>
+  ${depots().map(holdCard).join('')}
   ${depots().map(depCard).join('')}
   ${snaps().length ? `<section class="card sec"><h2>Alle Stände</h2>${snaps().slice().reverse().map(s => { const p = depById(s.dep), prev = snaps(s.dep).filter(x => x.date < s.date).pop(), d = prev ? s.value - prev.value : null; return `<button class="tx" data-snap="${esc(s.id)}"><span class="ic" style="background:${esc(p?.color || '#5b6b7f')}">${esc((p?.name || 'D').charAt(0).toUpperCase())}</span><span style="min-width:0"><div class="p">${fmtDate(s.date)}</div><div class="s">${esc(p?.name || '')}${s.invested != null ? ' · investiert ' + eur0(s.invested) : ''}${s.pos?.length ? ' · ' + s.pos.length + ' Positionen' : ''}${s.note ? ' · ' + esc(s.note) : ''}</div></span><span class="a num">${eur0(s.value)}${d != null ? `<div class="tiny ${d >= 0 ? 'in' : 'out'}" style="font-weight:400">${d >= 0 ? '+' : ''}${eur0(d)} zum Vorstand</div>` : ''}</span></button>`; }).join('')}</section>` : ''}
-  ${hint.n ? `<p class="tiny mute" style="margin:12px 4px">Laut deinen Buchungen in „Investieren & Sparen“ hast du bisher ${eur0(hint.s)} angelegt. Das kannst du beim Eintragen als „investiert“ übernehmen, wenn das alles ins Depot ging.</p>` : ''}`;
+  ${hint.n && !depots().some(p => holdings(p.id).trades) ? `<p class="tiny mute" style="margin:12px 4px">Laut deinen Buchungen in „Investieren & Sparen“ hast du bisher ${eur0(hint.s)} angelegt. Das kannst du beim Eintragen als „investiert“ übernehmen, wenn das alles ins Depot ging.</p>` : ''}`;
 }
-function snapSheet(id) {
-  const s = id ? (D.depot || []).find(x => x.id === id) : null; UI.snap = s ? s.id : null;
-  const hint = investFromTx(), last = s ? null : lastSnap(depots()[0]?.id), f = n => n == null ? '' : n.toFixed(2).replace('.', ',');
+function snapSheet(id, shot) {
+  const s = id ? (D.depot || []).find(x => x.id === id) : null; UI.snap = s ? s.id : null; UI.shot = shot || null;
+  const f = n => n == null ? '' : n.toFixed(2).replace('.', ',');
+  const dep0 = s ? s.dep : depots()[0]?.id, Hh = dep0 ? holdings(dep0, s?.date || today()) : null;
+  const complete = Hh && Hh.pos.length && !Hh.missing;
+  const hint = complete ? { s: Hh.inv, n: 1, calc: true } : (Hh && Hh.pos.length ? { n: 0 } : investFromTx()), last = s ? null : lastSnap(depots()[0]?.id);
+  let invPre = s ? s.invested : (hint.calc ? hint.s : last?.invested), invNote = '', invSrc = hint.calc && !s ? ' – aus deinen Käufen berechnet' : ' – optional', perfBtn = '';
+  if (!s && Hh && Hh.missing && !shot) invNote = `${Hh.missing} ${Hh.missing === 1 ? 'Wert hat' : 'Werte haben'} keine Kaufdaten, deshalb kann die App den Kaufwert nicht berechnen.`;
+  if (shot) {
+    const hp = Hh?.pos || [], mt = shot.pos.map(x => matchHolding(x.n, hp)), miss = mt.filter(x => !x || x.inv == null).length;
+    if (shot.pos.length && !miss) { invPre = Math.round(mt.reduce((a, x) => a + x.inv, 0) * 100) / 100; invSrc = ' – aus deinen Käufen berechnet'; }
+    else if (shot.perf != null && shot.perfSince) { invPre = Math.round((shot.value - shot.perf) * 100) / 100; invSrc = ' – Wert minus Entwicklung seit Kauf'; }
+    else { invPre = last?.invested ?? null; invSrc = last?.invested != null ? ' – vom letzten Stand' : ''; if (miss) invNote = `Für ${miss} von ${shot.pos.length} Positionen kennt die App keine Kaufdaten. Trag den Kaufwert bitte selbst ein.`; }
+    if (shot.perf != null && !(shot.perfSince && !(shot.pos.length && !miss))) perfBtn = `<button class="ghost tiny" data-act="useHint" data-v="${(shot.value - shot.perf).toFixed(2)}" style="margin:-4px 0 8px;padding-left:0;text-align:left">Wert minus Entwicklung im Screenshot (${sgnEur(shot.perf)}): ${eur(shot.value - shot.perf)} – nur wenn sie „seit Kauf“ gilt</button>`;
+  }
   openSheet(`<h2 style="font-size:20px;margin-bottom:12px">${s ? 'Stand bearbeiten' : 'Depot-Stand eintragen'}</h2>
     <label class="field"><span>Depot</span><select id="sDep">${depots().map(p => `<option value="${esc(p.id)}"${(s ? s.dep : depots()[0]?.id) === p.id ? ' selected' : ''}>${esc(p.name)}</option>`).join('')}<option value="__new"${depots().length ? '' : ' selected'}>+ Neues Depot …</option></select></label>
     <label class="field" id="sNewRow" ${depots().length ? 'hidden' : ''}><span>Name des Depots</span><input id="sNew" placeholder="z. B. Trade Republic Depot"></label>
     <label class="field"><span>Datum</span><input id="sD" type="date" value="${esc(s?.date || today())}"></label>
-    <label class="field"><span>Depotwert in €</span><input id="sV" inputmode="decimal" value="${f(s?.value)}" placeholder="z. B. 12.345,67"></label>
-    <label class="field"><span>Davon investiert (eingezahlt) in € – optional</span><input id="sI" inputmode="decimal" value="${f(s ? s.invested : last?.invested)}" placeholder="für Gewinn und Verlust"></label>
-    ${hint.n ? `<button class="ghost tiny" data-act="useHint" data-v="${hint.s.toFixed(2)}" style="margin:-4px 0 8px;padding-left:0">Aus Buchungen übernehmen: ${eur0(hint.s)}</button>` : ''}
+    ${shot ? `<div class="card" style="padding:10px 12px;margin-bottom:10px;border-color:var(--in)"><div class="small"><b>Aus dem Screenshot erkannt</b> – bitte kurz prüfen</div>${shot.pos.length ? `<div class="tiny mute" style="margin-top:4px">${shot.pos.length} Positionen: ${shot.pos.slice(0, 6).map(x => esc(x.n) + ' ' + eur0(x.v)).join(' · ')}${shot.pos.length > 6 ? ' …' : ''}</div><label class="switch"><input type="checkbox" id="sPos" checked> Positionen übernehmen</label>` : ''}</div>` : ''}
+    <label class="field"><span>Depotwert in €</span><input id="sV" inputmode="decimal" value="${f(shot ? shot.value : s?.value)}" placeholder="z. B. 12.345,67"></label>
+    <label class="field"><span>Kaufwert (investiert) in €${invSrc}</span><input id="sI" inputmode="decimal" value="${f(invPre)}" placeholder="für Gewinn und Verlust"></label>
+    ${invNote ? `<div class="tiny" style="color:var(--out);margin:-4px 0 8px">${esc(invNote)}</div>` : ''}${perfBtn}
+    ${hint.n && !(hint.calc && !s) && !shot ? `<button class="ghost tiny" data-act="useHint" data-v="${hint.s.toFixed(2)}" style="margin:-4px 0 8px;padding-left:0">${hint.calc ? 'Aus Käufen berechnet' : 'Aus Buchungen übernehmen'}: ${eur0(hint.s)}</button>` : ''}
     <label class="field"><span>Notiz</span><input id="sN" value="${esc(s?.note || '')}" placeholder="optional"></label>
     ${s?.pos?.length ? `<p class="tiny mute">${s.pos.length} Positionen bleiben gespeichert.</p>` : ''}
     <div class="row sfoot" style="justify-content:space-between;flex-wrap:nowrap">${s ? '<button class="ghost" data-act="delSnap">Löschen</button>' : '<button class="ghost" data-act="close">Abbrechen</button>'}<button class="pri" data-act="saveSnap" style="flex:1;max-width:240px">Speichern</button></div>`);
@@ -1316,6 +1423,7 @@ document.addEventListener('click', e => {
   if (act === 'goDepot') location.hash = 'depot';
   if (act === 'backHome') location.hash = 'home';
   if (act === 'snapNew') snapSheet(null);
+  if (act === 'shot') { if (!depots().length) { snapSheet(null); toast('Leg zuerst dein Depot an'); return; } $('#shotIn').click(); }
   if (act === 'snapPaste') pasteSheet();
   if (act === 'useHint') { $('#sI').value = (+b.dataset.v).toFixed(2).replace('.', ','); }
   if (act === 'saveSnap') {
@@ -1323,8 +1431,11 @@ document.addEventListener('click', e => {
     if (dep === '__new') { const nm = $('#sNew').value.trim(); if (!nm) { toast('Bitte einen Namen für das Depot eingeben'); return; } dep = ensureDepot(nm); }
     const val = numDE($('#sV').value); if (val == null) { toast('Bitte den Depotwert eintragen'); return; }
     const inv = $('#sI').value.trim() ? numDE($('#sI').value) : null;
-    const old = UI.snap ? (D.depot || []).find(x => x.id === UI.snap) : null;
-    upsertSnap({ id: UI.snap || undefined, dep, date: $('#sD').value || today(), value: val, invested: inv, note: $('#sN').value.trim(), pos: old?.pos || [] });
+    const old = UI.snap ? (D.depot || []).find(x => x.id === UI.snap) : null, date = $('#sD').value || today();
+    let pos = old?.pos || [];
+    if (UI.shot && UI.shot.pos.length && $('#sPos')?.checked) { const hp = holdings(dep, date).pos; pos = UI.shot.pos.map(x => { const h = matchHolding(x.n, hp); return { n: x.n, isin: h?.isin || '', qty: h ? h.qty : null, v: x.v, inv: h ? h.inv : null }; }); }
+    upsertSnap({ id: UI.snap || undefined, dep, date, value: val, invested: inv, note: $('#sN').value.trim(), pos });
+    UI.shot = null;
     closeSheet(); touch(); toast('Depot-Stand gespeichert – denk ans Excel-Speichern');
   }
   if (act === 'delSnap') { if (confirmKey !== 'snap') { confirmKey = 'snap'; b.textContent = 'Wirklich löschen?'; b.classList.add('pri'); return; } confirmKey = null; D.depot = (D.depot || []).filter(x => x.id !== UI.snap); closeSheet(); touch(); toast('Stand gelöscht'); }
@@ -1408,10 +1519,11 @@ document.addEventListener('click', e => {
 document.addEventListener('change', e => {
   const t = e.target;
   if (t.id === 'pdfIn') { importPdfs(t.files); t.value = ''; }
+  if (t.id === 'shotIn') { if (t.files[0]) readShot(t.files[0]); t.value = ''; return; }
   if (t.id === 'xlsIn') { if (t.files[0]) openExcel(t.files[0]); t.value = ''; }
   if (t.id === 'always') UI.always = t.checked;
   if (t.id === 'sDep') { $('#sNewRow').hidden = t.value !== '__new'; return; }
-  if (t.dataset.depf) { const p = depById(t.dataset.id); const v = t.value.trim(); if (p && v && p[t.dataset.depf] !== v) { p[t.dataset.depf] = v; touch(); } return; }
+  if (t.dataset.depf) { const p = depById(t.dataset.id); const v = t.value.trim(), f = t.dataset.depf; if (p && (v || f === 'acc') && (p[f] || '') !== v) { if (v) p[f] = v; else delete p[f]; touch(); } return; }
   if (t.dataset.catf) { const c = cats().find(x => x.id === t.dataset.id); const v = t.value.trim(); if (c && v && c[t.dataset.catf] !== v) { c[t.dataset.catf] = v; touch(); } return; }
   if (t.id === 'keepPdf') { D.settings.keepPdf = t.checked; saveDraft(); toast(t.checked ? 'Neue Auszüge werden aufbewahrt' : 'Neue Auszüge werden nicht mehr aufbewahrt'); }
   if (t.id === 'nC') { $('#rateRow').hidden = t.value === 'EUR'; if (t.value !== 'EUR') loadRate(t.value); }
