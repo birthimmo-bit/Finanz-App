@@ -110,10 +110,14 @@ input,select{border:1px solid var(--line);background:var(--card);border-radius:1
 .leg .pc{color:var(--mute);font-size:13px;width:3.2em;text-align:right}
 .accs{display:flex;gap:10px;overflow-x:auto;scroll-snap-type:x mandatory;padding-bottom:4px;margin:0 -14px;padding-inline:14px;scrollbar-width:none}
 .accs .card{flex:0 0 auto;width:min(240px,70vw);scroll-snap-align:start;border-top:4px solid var(--c)}
-.trend{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px;align-items:end;height:120px;margin-top:6px}
-.trend .col{display:grid;gap:3px;align-items:end;justify-items:center;height:100%;grid-template-rows:1fr auto}
-.trend .bars{display:flex;gap:3px;align-items:flex-end;height:100%}
-.trend .bars i{display:block;width:10px;border-radius:4px 4px 2px 2px}
+.trend{display:grid;grid-template-columns:repeat(var(--n,6),minmax(0,1fr));gap:var(--g,8px);align-items:end;height:130px;margin-top:8px}
+.trend .col{display:grid;gap:3px;align-items:end;justify-items:center;height:100%;grid-template-rows:1fr auto;cursor:pointer;min-width:0}
+.trend .bars{display:flex;gap:2px;align-items:flex-end;justify-content:center;height:100%;width:100%}
+.trend .bars i{display:block;flex:0 1 10px;min-width:1px;border-radius:3px 3px 1px 1px}
+.trend .col span{white-space:nowrap;font-size:11px;line-height:14px;min-height:14px}
+.kpis{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:12px;border-top:1px solid var(--line);padding-top:10px}.kpis .num{font-size:15px;font-weight:600}
+.seg.mini{margin:2px 0 4px;padding:3px}.seg.mini button{min-height:30px;padding:2px 10px;font-size:13px}
+textarea{font:inherit;color:inherit;border:1px solid var(--line);background:var(--card);border-radius:12px;padding:10px 12px;width:100%;box-sizing:border-box}
 .empty{text-align:center;padding:34px 18px}
 .empty .big{font-size:28px;font-weight:500;margin-bottom:8px}
 </style>
@@ -439,7 +443,7 @@ const today = () => new Date().toLocaleDateString('sv');
 const ymNow = () => today().slice(0, 7);
 const addM = (ym, k) => { let y = +ym.slice(0, 4), m = +ym.slice(5, 7) - 1 + k; y += Math.floor(m / 12); m = ((m % 12) + 12) % 12; return y + '-' + String(m + 1).padStart(2, '0'); };
 const fmtStamp = iso => { if (!iso) return ''; const d = new Date(iso); return d.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: '2-digit' }) + ', ' + d.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }); };
-const APPV = 'v12';
+const APPV = 'v13';
 const ACC_COLORS = ['#ff4f00', '#1240e0', '#0f9d6b', '#b23bd1', '#e0a100', '#00a3c4', '#d1355b', '#5b6b7f'];
 
 const DEFAULT_CATS = [
@@ -475,10 +479,10 @@ const DEFAULT_RULES = [
 
 
 /* ===== Daten: nur im Arbeitsspeicher (+ Entwurf auf diesem Handy), dauerhaft in Excel ===== */
-const blank = () => ({ accounts: {}, tx: {}, balances: [], deleted: [], settings: { cats: DEFAULT_CATS.map(c => Object.assign({}, c)), rules: [], ownNames: [] }, savedAt: null, fileName: 'Finanzen.xlsx' });
+const blank = () => ({ accounts: {}, tx: {}, balances: [], deleted: [], depot: [], settings: { cats: DEFAULT_CATS.map(c => Object.assign({}, c)), rules: [], ownNames: [], depots: [] }, savedAt: null, fileName: 'Finanzen.xlsx' });
 let D = blank();
 let dirty = 0;
-const UI = { tab: 'home', mode: 'month', month: ymNow(), year: ymNow().slice(0, 4), acct: 'all', q: '', cat: '', edit: null, pending: [], always: true };
+const UI = { trend: 6, tab: 'home', mode: 'month', month: ymNow(), year: ymNow().slice(0, 4), acct: 'all', q: '', cat: '', edit: null, pending: [], always: true };
 const DRAFT = 'finanzen.mobil.entwurf';
 function saveDraft() { try { localStorage.setItem(DRAFT, JSON.stringify({ D, dirty })); } catch (e) { } }
 function ensureCats() { for (const c of DEFAULT_CATS) if (!D.settings.cats.some(x => x.id === c.id)) D.settings.cats.push(Object.assign({}, c)); }
@@ -636,6 +640,73 @@ const curBal = acc => { const p = balancePts(acc); return p.length ? { v: p[p.le
 const scopeLabel = () => UI.mode === 'month' ? mLong(UI.month) : UI.mode === 'year' ? 'Jahr ' + UI.year : 'Gesamter Zeitraum';
 const queue = () => allTx().filter(t => !t.manual && (t.cat === 'sonstiges' || t.cat === 'sonst_ein'));
 
+/* ===== Aktien-Depot ===== */
+const depots = () => D.settings.depots || (D.settings.depots = []);
+const depById = id => depots().find(p => p.id === id);
+const snaps = dep => (D.depot || []).filter(s => !dep || s.dep === dep).sort((a, b) => a.date.localeCompare(b.date) || String(a.id).localeCompare(String(b.id)));
+const lastSnap = dep => { const s = snaps(dep); return s.length ? s[s.length - 1] : null; };
+function depTotal(atDate) {
+  let v = 0, inv = 0, invOk = true, n = 0, d = '';
+  for (const p of depots()) { const s = snaps(p.id).filter(x => !atDate || x.date <= atDate).pop(); if (!s) continue; n++; v += s.value; if (s.invested == null) invOk = false; else inv += s.invested; if (s.date > d) d = s.date; }
+  return n ? { v, inv: invOk ? inv : null, d, n } : null;
+}
+function depSeries() { return [...new Set((D.depot || []).map(s => s.date))].sort().map(d => { const t = depTotal(d); return { d, v: t.v, inv: t.inv }; }); }
+const gv = (v, inv) => inv == null ? null : { abs: v - inv, pct: inv > 0 ? (v - inv) / inv : null };
+function investFromTx() { let s = 0, n = 0; for (const t of Object.values(D.tx)) if (t.cat === 'invest') { s -= t.amount * shareOf(t.acc); n++; } return { s, n }; }
+const pctTxt = p => p == null ? '' : (p >= 0 ? '+' : '') + (p * 100).toLocaleString('de-DE', { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + ' %';
+const sgnEur = v => (v >= 0 ? '+' : '') + eur(v);
+const numDE = s => { s = String(s ?? '').replace(/[€\s\u00a0]/g, '').replace(/^\+/, ''); if (!s) return null; if (s.includes(',')) s = s.replace(/\./g, '').replace(',', '.'); const n = parseFloat(s); return isFinite(n) ? n : null; };
+const POS_COLORS = ['#3ccf8e', '#1240e0', '#ff4f00', '#b23bd1', '#e0a100', '#00a3c4', '#d1355b', '#5b6b7f', '#0f9d6b', '#7a5cff'];
+function ensureDepot(name) { const f = depots().find(p => p.name.toLowerCase() === name.toLowerCase()); if (f) return f.id; const p = { id: 'd' + hash(name + Date.now()), name, color: ACC_COLORS[(depots().length + 2) % 8] }; depots().push(p); return p.id; }
+function upsertSnap(s) {
+  D.depot ||= [];
+  const i = s.id ? D.depot.findIndex(x => x.id === s.id) : D.depot.findIndex(x => x.dep === s.dep && x.date === s.date);
+  if (i >= 0) { const old = D.depot[i]; if (!s.pos?.length && old.dep === s.dep && old.date === s.date) s.pos = old.pos || []; s.id = old.id; D.depot[i] = s; }
+  else { s.id = 's' + hash(s.dep + '|' + s.date + '|' + Date.now() + Math.random()); D.depot.push(s); }
+}
+function parseDepotCode(txt) {
+  const out = [], err = []; let cur = null;
+  const iso = x => { const dm = x.match(/(\d{1,2})\.(\d{1,2})\.(\d{4})|(\d{4})-(\d{2})-(\d{2})/); return dm ? (dm[3] ? `${dm[3]}-${dm[2].padStart(2, '0')}-${dm[1].padStart(2, '0')}` : `${dm[4]}-${dm[5]}-${dm[6]}`) : null; };
+  for (const raw of String(txt).split(/\r?\n/)) {
+    const line = raw.trim().replace(/^[`>*\-\s]+/, '').replace(/`+$/, ''); if (!line) continue;
+    const f = line.split('|').map(x => x.trim()), kv = {};
+    for (const x of f) { const mm = x.match(/^(Wert|Investiert|Einstand|Kaufwert|GuV|G\/V|Gewinn|Stück|Stueck|Anzahl|Notiz)\s*:?\s*(.*)$/i); if (mm) { let k = mm[1].toLowerCase(); k = { stueck: 'stück', anzahl: 'stück', einstand: 'investiert', kaufwert: 'investiert', 'g/v': 'guv', gewinn: 'guv' }[k] || k; kv[k] = mm[2]; } }
+    const invOf = v => kv.investiert != null && numDE(kv.investiert) != null ? numDE(kv.investiert) : kv.guv != null && numDE(kv.guv) != null ? Math.round((v - numDE(kv.guv)) * 100) / 100 : null;
+    if (/^DEPOT\b/i.test(f[0])) {
+      const value = numDE(kv.wert); if (value == null) { err.push('Ohne Wert: ' + line); cur = null; continue; }
+      cur = { name: f[1] && !/^(Wert|Investiert)/i.test(f[1]) ? f[1] : 'Depot', date: iso(f[0]) || today(), value, invested: invOf(value), note: kv.notiz || '', pos: [] }; out.push(cur);
+    } else if (/^POS\b/i.test(f[0])) {
+      if (!cur) { err.push('Position ohne DEPOT-Zeile: ' + line); continue; }
+      const v = numDE(kv.wert); if (v == null) { err.push('Position ohne Wert: ' + line); continue; }
+      cur.pos.push({ n: f[0].replace(/^POS\b\s*/i, '').trim() || 'Position', isin: f.find(x => /^[A-Z]{2}[A-Z0-9]{9}\d$/.test(x)) || '', qty: kv['stück'] != null ? numDE(kv['stück']) : null, v, inv: invOf(v) });
+    } else err.push('Nicht erkannt: ' + line);
+  }
+  return { out, err };
+}
+function lineChart(pts, opt = {}) {
+  if (pts.length < 2) return '';
+  const W = 300, H = opt.h || 90, c = opt.c || '#3ccf8e', vals = pts.flatMap(p => [p.v, p.inv].filter(x => x != null));
+  let lo = Math.min(...vals), hi = Math.max(...vals); if (hi - lo < 1) { hi += 1; lo -= 1; } const pad = (hi - lo) * .12; lo -= pad; hi += pad;
+  const t0 = Date.parse(pts[0].d), t1 = Date.parse(pts[pts.length - 1].d);
+  const X = d => ((Date.parse(d) - t0) / ((t1 - t0) || 1) * W).toFixed(1), Y = v => (H - (v - lo) / (hi - lo) * H).toFixed(1);
+  const path = k => pts.filter(p => p[k] != null).map((p, i) => (i ? 'L' : 'M') + X(p.d) + ' ' + Y(p[k])).join(' ');
+  return `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" style="width:100%;height:${H}px;display:block;overflow:visible" aria-hidden="true">
+    <path d="${path('v')} L${W} ${H} L0 ${H} Z" fill="${c}" opacity=".13"/>
+    ${pts.filter(p => p.inv != null).length > 1 ? `<path d="${path('inv')}" fill="none" stroke="#9a9fa7" stroke-width="1.5" stroke-dasharray="5 4" vector-effect="non-scaling-stroke"/>` : ''}
+    <path d="${path('v')}" fill="none" stroke="${c}" stroke-width="2.5" stroke-linejoin="round" vector-effect="non-scaling-stroke"/></svg>`;
+}
+function depHome() {
+  const t = depTotal();
+  if (!t) return `<button class="card sec" data-act="goDepot" style="width:100%;text-align:left;display:flex;gap:12px;align-items:center;border-style:dashed"><span style="font-size:24px">📈</span><span style="flex:1"><b>Aktien-Depot hinzufügen</b><div class="small mute">Trag deinen Depotwert ein, dann siehst du Gewinn, Verlauf und Gesamtvermögen.</div></span><span class="mute">›</span></button>`;
+  const g = gv(t.v, t.inv), ser = depSeries(), c = !g || g.abs >= 0 ? '#3ccf8e' : '#ff7a4d';
+  return `<section class="inst sec" data-act="goDepot" style="cursor:pointer">
+    <div class="row" style="justify-content:space-between"><span class="lbl">Aktien-Depot${t.n > 1 ? ' · ' + t.n + ' Depots' : ''}</span><span class="lbl">Stand ${fmtDate(t.d)} ›</span></div>
+    <div class="num" style="font-size:34px;font-weight:500;margin:6px 0 2px">${eur0(t.v)}</div>
+    ${g ? `<div class="num" style="color:${c};font-size:15px">${sgnEur(g.abs)}${g.pct != null ? ' · ' + pctTxt(g.pct) : ''}</div><div class="lbl">investiert ${eur0(t.inv)}</div>` : '<div class="lbl">Investierten Betrag eintragen, dann siehst du Gewinn und Verlust</div>'}
+    ${ser.length > 1 ? `<div style="margin-top:12px">${lineChart(ser, { c, h: 70 })}</div>` : ''}
+  </section>`;
+}
+
 /* ===== Ringdiagramm ===== */
 function ring(segs, opts = {}) {
   const R = 42, C = 2 * Math.PI * R, tot = segs.reduce((s, x) => s + x.v, 0) || 1, gap = segs.length > 1 ? 1.2 : 0;
@@ -646,7 +717,7 @@ function ring(segs, opts = {}) {
 
 /* ===== Ansichten ===== */
 function render() {
-  document.querySelectorAll('.nav a').forEach(a => a.toggleAttribute('aria-current', a.hash === '#' + (UI.tab === 'reise' ? 'mehr' : UI.tab)));
+  document.querySelectorAll('.nav a').forEach(a => a.toggleAttribute('aria-current', a.hash === '#' + (UI.tab === 'reise' || UI.tab === 'depot' ? 'mehr' : UI.tab)));
   const q = queue().length; const b = $('#badge'); b.hidden = !q; b.textContent = q > 99 ? '99+' : q;
   const st = $('#sync'), tx = $('#syncTxt'), sb = $('#saveBtn');
   st.classList.toggle('dirty', dirty > 0);
@@ -654,7 +725,7 @@ function render() {
   else if (dirty) { tx.innerHTML = `<b style="color:var(--acc)">${dirty} Änderung${dirty > 1 ? 'en' : ''}</b>`; sb.hidden = false; }
   else { tx.innerHTML = `<span class="mute">Excel-Stand</span> <b>${esc(fmtStamp(D.savedAt))}</b>`; sb.hidden = true; }
   const v = $('#view');
-  ({ home: vHome, liste: vList, zuordnen: vQueue, mehr: vMore, reise: vTrip }[UI.tab] || vHome)(v);
+  ({ home: vHome, liste: vList, zuordnen: vQueue, mehr: vMore, reise: vTrip, depot: vDepot }[UI.tab] || vHome)(v);
 }
 
 function scopeBar() {
@@ -679,9 +750,19 @@ function vHome(v) {
   const expTot = exp.reduce((x, e) => x + e[1], 0) || 1;
   const inc = Object.entries(s.byCat).map(([id, val]) => [catById(id), val]).filter(([c]) => c.kind === 'in' && true).filter(x => x[1] > .004).sort((a, b) => b[1] - a[1]);
   const base = UI.mode === 'month' ? UI.month : ymNow();
-  const ms = Array.from({ length: 6 }, (_, i) => addM(UI.mode === 'month' ? UI.month : (allTx()[0]?.date.slice(0, 7) || ymNow()), i - 5));
-  const tr = ms.map(m => sums(allTx().filter(t => t.date.startsWith(m) && (UI.acct === 'all' || t.acc === UI.acct))));
+  const AT = allTx(), latestM = AT[0]?.date.slice(0, 7) || ymNow(), firstM = AT[AT.length - 1]?.date.slice(0, 7) || latestM;
+  const TN = UI.trend, endM = UI.mode === 'month' ? UI.month : latestM;
+  let ms = [];
+  if (TN === 'all') { for (let m = firstM; m <= latestM && ms.length < 240; m = addM(m, 1)) ms.push(m); }
+  else ms = Array.from({ length: TN }, (_, i) => addM(endM, i - TN + 1));
+  const byM = {}; for (const t of AT) if (UI.acct === 'all' || t.acc === UI.acct) (byM[t.date.slice(0, 7)] ||= []).push(t);
+  const tr = ms.map(m => sums(byM[m] || []));
   const mx = Math.max(1, ...tr.map(x => Math.max(x.inc, x.exp)));
+  const withData = tr.filter(x => x.inc || x.exp).length || 1;
+  const avgI = tr.reduce((x, s) => x + s.inc, 0) / withData, avgE = tr.reduce((x, s) => x + s.exp, 0) / withData, netT = tr.reduce((x, s) => x + s.net, 0);
+  const lstep = ms.length <= 12 ? 1 : Math.ceil(ms.length / 6);
+  const mlab = (m, i) => ms.length <= 12 ? mShort(m) : (i % lstep === 0 ? mShort(m).slice(0, 3) + " '" + m.slice(2, 4) : '');
+  const depT = UI.acct === 'all' ? depTotal() : null;
   const accs = UI.acct === 'all' ? accList() : accList().filter(a => a.id === UI.acct);
   v.innerHTML = scopeBar() + `
   <section class="inst">
@@ -700,12 +781,16 @@ function vHome(v) {
 
   ${inc.length ? `<section class="card sec"><h2>Woher kam das Geld?</h2><div class="leg">${inc.map(([c, val]) => `<button data-showcat="${esc(c.id)}"><span class="dot" style="background:${esc(c.color)};width:12px;height:12px"></span><span>${esc(c.name)}</span><span class="pc">${Math.round(val / (s.inc || 1) * 100)} %</span><span class="num in">${eur0(val)}</span></button>`).join('')}</div></section>` : ''}
 
-  <section class="card sec"><h2>Letzte 6 Monate</h2>
-    <div class="trend">${ms.map((m, i) => `<div class="col"><div class="bars"><i style="height:${(tr[i].inc / mx * 100).toFixed(1)}%;background:var(--in)" title="Einnahmen ${eur(tr[i].inc)}"></i><i style="height:${(tr[i].exp / mx * 100).toFixed(1)}%;background:var(--out)" title="Ausgaben ${eur(tr[i].exp)}"></i></div><span class="tiny ${m === UI.month && UI.mode === 'month' ? '' : 'mute'}" style="${m === UI.month && UI.mode === 'month' ? 'font-weight:600' : ''}">${mShort(m)}</span></div>`).join('')}</div>
-    <div class="row tiny mute" style="margin-top:8px"><span><span class="dot" style="background:var(--in)"></span> Einnahmen</span><span><span class="dot" style="background:var(--out)"></span> Ausgaben</span></div>
+  <section class="card sec"><h2>Verlauf Einnahmen und Ausgaben</h2><div class="seg mini" role="group" aria-label="Zeitraum Verlauf">${[[6, '6 Monate'], [12, '12 Monate'], ['all', 'Gesamt']].map(([k, l]) => `<button data-trend="${k}" aria-pressed="${UI.trend === k}">${l}</button>`).join('')}</div>
+    <div class="trend" style="--n:${ms.length};--g:${ms.length > 24 ? 1 : ms.length > 12 ? 3 : ms.length > 6 ? 5 : 8}px">${ms.map((m, i) => `<div class="col" data-gomonth="${m}" title="${esc(mLong(m))}: Einnahmen ${eur(tr[i].inc)}, Ausgaben ${eur(tr[i].exp)}"><div class="bars"><i style="height:${(tr[i].inc / mx * 100).toFixed(1)}%;background:var(--in)"></i><i style="height:${(tr[i].exp / mx * 100).toFixed(1)}%;background:var(--out)"></i></div><span class="${m === UI.month && UI.mode === 'month' ? '' : 'mute'}" style="${m === UI.month && UI.mode === 'month' ? 'font-weight:600' : ''}">${mlab(m, i)}</span></div>`).join('')}</div>
+    <div class="row tiny mute" style="margin-top:8px"><span><span class="dot" style="background:var(--in)"></span> Einnahmen</span><span><span class="dot" style="background:var(--out)"></span> Ausgaben</span><span style="margin-left:auto">Tippen öffnet den Monat</span></div>
+    <div class="kpis"><div><span class="tiny mute">Ø Einnahmen</span><div class="num in">${eur0(avgI)}</div></div><div><span class="tiny mute">Ø Ausgaben</span><div class="num out">${eur0(avgE)}</div></div><div><span class="tiny mute">Überschuss</span><div class="num" style="color:${netT >= 0 ? 'var(--in)' : 'var(--out)'}">${netT >= 0 ? '+' : ''}${eur0(netT)}</div></div></div>
+    <div class="tiny mute" style="margin-top:4px">Ø pro Monat mit Buchungen · Überschuss über ${ms.length} Monate</div>
   </section>
 
-  <section class="sec"><div class="row" style="justify-content:space-between;margin:0 4px 10px"><h2 style="font-size:18px">Konten</h2><span class="small">Dein Vermögen <b class="num">${eur0(accs.reduce((x, a) => x + (curBal(a.id)?.v || 0) * shareOf(a.id), 0))}</b></span></div><div class="accs">${accs.map(a => { const b = curBal(a.id), sh = shareOf(a.id); return `<div class="card" style="--c:${esc(a.color)}"><div class="small mute" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${sh < 1 ? '👥 ' : ''}${esc(a.name)}</div><div class="num" style="font-size:24px;font-weight:500;margin:4px 0">${b ? eur(b.v) : '–'}</div>${b && sh < 1 ? `<div class="small">dein Anteil (${Math.round(sh * 100)} %): <b class="num">${eur(b.v * sh)}</b></div>` : ''}<div class="tiny mute">${b ? 'Stand ' + fmtDate(b.d) : 'kein Saldo im Auszug'}</div></div>`; }).join('')}</div></section>`;
+  ${UI.acct === 'all' ? depHome() : ''}
+
+  <section class="sec"><div class="row" style="justify-content:space-between;margin:0 4px 10px"><h2 style="font-size:18px">Konten</h2><span class="small">Dein Vermögen${depT ? ' inkl. Depot' : ''} <b class="num">${eur0(accs.reduce((x, a) => x + (curBal(a.id)?.v || 0) * shareOf(a.id), 0) + (depT?.v || 0))}</b></span></div><div class="accs">${accs.map(a => { const b = curBal(a.id), sh = shareOf(a.id); return `<div class="card" style="--c:${esc(a.color)}"><div class="small mute" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${sh < 1 ? '👥 ' : ''}${esc(a.name)}</div><div class="num" style="font-size:24px;font-weight:500;margin:4px 0">${b ? eur(b.v) : '–'}</div>${b && sh < 1 ? `<div class="small">dein Anteil (${Math.round(sh * 100)} %): <b class="num">${eur(b.v * sh)}</b></div>` : ''}<div class="tiny mute">${b ? 'Stand ' + fmtDate(b.d) : 'kein Saldo im Auszug'}</div></div>`; }).join('')}</div></section>`;
 }
 
 function txRow(t) {
@@ -779,12 +864,67 @@ function vTrip(v) {
   <h2 style="font-size:18px;margin:16px 4px 4px">Buchungen (${txs.length})</h2>${txs.map(txRow).join('')}`;
 }
 
+function depCard(p) {
+  const s = lastSnap(p.id); if (!s) return '';
+  const g = gv(s.value, s.invested), pos = (s.pos || []).slice().sort((a, b) => b.v - a.v);
+  return `<section class="card sec" style="border-left:5px solid ${esc(p.color)}">
+    <div class="row" style="justify-content:space-between"><h2 style="margin:0">${esc(p.name)}</h2><span class="tiny mute">Stand ${fmtDate(s.date)}</span></div>
+    <div class="num" style="font-size:26px;font-weight:500;margin:6px 0 0">${eur(s.value)}</div>
+    ${g ? `<div class="small num ${g.abs >= 0 ? 'in' : 'out'}">${sgnEur(g.abs)}${g.pct != null ? ' · ' + pctTxt(g.pct) : ''} <span class="mute">· investiert ${eur0(s.invested)}</span></div>` : '<div class="small mute">investierter Betrag fehlt</div>'}
+    ${pos.length ? `<div class="ring" style="width:min(180px,50vw);margin-top:14px">${ring(pos.map((x, i) => ({ v: Math.max(0, x.v), c: POS_COLORS[i % POS_COLORS.length], t: x.n + ' ' + eur(x.v) })), { track: 'var(--soft)', w: 14 })}<div class="ctr"><span class="tiny mute">${pos.length} Positionen</span></div></div>
+      <div style="margin-top:8px">${pos.map((x, i) => { const gg = gv(x.v, x.inv); return `<div class="row" style="flex-wrap:nowrap;padding:8px 0;border-bottom:1px solid var(--line);gap:10px"><span class="dot" style="background:${POS_COLORS[i % POS_COLORS.length]};width:12px;height:12px;flex:none"></span><span style="flex:1;min-width:0"><div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(x.n)}</div><div class="tiny mute">${s.value ? Math.round(x.v / s.value * 100) : 0} % vom Depot${x.qty != null ? ' · ' + String(x.qty).replace('.', ',') + ' Stück' : ''}</div></span><span class="num" style="text-align:right">${eur0(x.v)}${gg ? `<div class="tiny ${gg.abs >= 0 ? 'in' : 'out'}">${sgnEur(gg.abs)}${gg.pct != null ? ' · ' + pctTxt(gg.pct) : ''}</div>` : ''}</span></div>`; }).join('')}</div>` : ''}
+    <details style="margin-top:10px"><summary class="tiny mute" style="cursor:pointer;padding:6px 0">Depot bearbeiten</summary>
+      <div class="row" style="flex-wrap:nowrap;margin-top:6px"><input type="color" value="${esc(p.color)}" data-depf="color" data-id="${esc(p.id)}" style="width:46px;padding:3px;flex:none" aria-label="Farbe"><input value="${esc(p.name)}" data-depf="name" data-id="${esc(p.id)}" aria-label="Depotname"></div>
+      <button class="ghost tiny" data-act="delDep" data-id="${esc(p.id)}" style="margin-top:6px;padding-left:0">Depot mit allen Ständen löschen</button></details>
+  </section>`;
+}
+function vDepot(v) {
+  const t = depTotal(), ser = depSeries(), hint = investFromTx();
+  const g = t && gv(t.v, t.inv), c = !g || g.abs >= 0 ? '#3ccf8e' : '#ff7a4d';
+  v.innerHTML = `<button class="ghost" data-act="backHome" style="margin:4px 0 8px;padding-left:0">‹ Übersicht</button>
+  <section class="inst">
+    <span class="lbl">Aktien-Depot${t && t.n > 1 ? ' · alle Depots' : ''}</span>
+    ${t ? `<div class="num" style="font-size:38px;font-weight:500;margin:6px 0 2px">${eur(t.v)}</div>
+      ${g ? `<div class="num" style="color:${c}">${sgnEur(g.abs)}${g.pct != null ? ' · ' + pctTxt(g.pct) : ''}</div>` : ''}
+      <div class="split" style="margin-top:12px"><div><span class="lbl">Investiert</span><div class="v num">${t.inv != null ? eur0(t.inv) : '–'}</div></div><div><span class="lbl">Letzter Stand</span><div class="v num">${fmtDate(t.d)}</div></div></div>
+      ${ser.length > 1 ? `<div style="margin-top:16px">${lineChart(ser, { c, h: 120 })}</div><div class="row lbl" style="justify-content:space-between;margin-top:6px;flex-wrap:nowrap"><span>${fmtDate(ser[0].d)}</span><span><span class="dot" style="background:${c}"></span> Wert${ser.filter(p => p.inv != null).length > 1 ? ' &nbsp;┄ investiert' : ''}</span><span>${fmtDate(ser[ser.length - 1].d)}</span></div>` : '<div class="lbl" style="margin-top:12px">Ab dem zweiten Stand siehst du hier den Verlauf.</div>'}`
+    : `<div class="big" style="margin:8px 0">Noch kein Stand</div><div class="lbl">Trag einmal im Monat den Wert deines Depots ein. Dann siehst du hier Verlauf, Gewinn und Verlust, und das Depot zählt zu deinem Vermögen.</div>`}
+  </section>
+  <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px"><button class="pri" data-act="snapNew">+ Stand eintragen</button><button data-act="snapPaste">Code einfügen</button></div>
+  <p class="tiny mute" style="margin:8px 4px">„Code einfügen“: Schick Claude einen Screenshot deines Depots, du bekommst einen kurzen Code zurück und fügst ihn hier ein. Der Screenshot läuft dabei über den Chat. Ohne Claude trägst du die Werte über „Stand eintragen“ selbst ein.</p>
+  ${depots().map(depCard).join('')}
+  ${snaps().length ? `<section class="card sec"><h2>Alle Stände</h2>${snaps().slice().reverse().map(s => { const p = depById(s.dep), prev = snaps(s.dep).filter(x => x.date < s.date).pop(), d = prev ? s.value - prev.value : null; return `<button class="tx" data-snap="${esc(s.id)}"><span class="ic" style="background:${esc(p?.color || '#5b6b7f')}">${esc((p?.name || 'D').charAt(0).toUpperCase())}</span><span style="min-width:0"><div class="p">${fmtDate(s.date)}</div><div class="s">${esc(p?.name || '')}${s.invested != null ? ' · investiert ' + eur0(s.invested) : ''}${s.pos?.length ? ' · ' + s.pos.length + ' Positionen' : ''}${s.note ? ' · ' + esc(s.note) : ''}</div></span><span class="a num">${eur0(s.value)}${d != null ? `<div class="tiny ${d >= 0 ? 'in' : 'out'}" style="font-weight:400">${d >= 0 ? '+' : ''}${eur0(d)} zum Vorstand</div>` : ''}</span></button>`; }).join('')}</section>` : ''}
+  ${hint.n ? `<p class="tiny mute" style="margin:12px 4px">Laut deinen Buchungen in „Investieren & Sparen“ hast du bisher ${eur0(hint.s)} angelegt. Das kannst du beim Eintragen als „investiert“ übernehmen, wenn das alles ins Depot ging.</p>` : ''}`;
+}
+function snapSheet(id) {
+  const s = id ? (D.depot || []).find(x => x.id === id) : null; UI.snap = s ? s.id : null;
+  const hint = investFromTx(), last = s ? null : lastSnap(depots()[0]?.id), f = n => n == null ? '' : n.toFixed(2).replace('.', ',');
+  openSheet(`<h2 style="font-size:20px;margin-bottom:12px">${s ? 'Stand bearbeiten' : 'Depot-Stand eintragen'}</h2>
+    <label class="field"><span>Depot</span><select id="sDep">${depots().map(p => `<option value="${esc(p.id)}"${(s ? s.dep : depots()[0]?.id) === p.id ? ' selected' : ''}>${esc(p.name)}</option>`).join('')}<option value="__new"${depots().length ? '' : ' selected'}>+ Neues Depot …</option></select></label>
+    <label class="field" id="sNewRow" ${depots().length ? 'hidden' : ''}><span>Name des Depots</span><input id="sNew" placeholder="z. B. Trade Republic Depot"></label>
+    <label class="field"><span>Datum</span><input id="sD" type="date" value="${esc(s?.date || today())}"></label>
+    <label class="field"><span>Depotwert in €</span><input id="sV" inputmode="decimal" value="${f(s?.value)}" placeholder="z. B. 12.345,67"></label>
+    <label class="field"><span>Davon investiert (eingezahlt) in € – optional</span><input id="sI" inputmode="decimal" value="${f(s ? s.invested : last?.invested)}" placeholder="für Gewinn und Verlust"></label>
+    ${hint.n ? `<button class="ghost tiny" data-act="useHint" data-v="${hint.s.toFixed(2)}" style="margin:-4px 0 8px;padding-left:0">Aus Buchungen übernehmen: ${eur0(hint.s)}</button>` : ''}
+    <label class="field"><span>Notiz</span><input id="sN" value="${esc(s?.note || '')}" placeholder="optional"></label>
+    ${s?.pos?.length ? `<p class="tiny mute">${s.pos.length} Positionen bleiben gespeichert.</p>` : ''}
+    <div class="row sfoot" style="justify-content:space-between;flex-wrap:nowrap">${s ? '<button class="ghost" data-act="delSnap">Löschen</button>' : '<button class="ghost" data-act="close">Abbrechen</button>'}<button class="pri" data-act="saveSnap" style="flex:1;max-width:240px">Speichern</button></div>`);
+}
+function pasteSheet() {
+  openSheet(`<h2 style="font-size:20px;margin-bottom:8px">Code von Claude einfügen</h2>
+    <p class="small mute" style="margin:0 0 10px">Füge hier den Code ein, den Claude dir aus deinem Depot-Screenshot erstellt hat. Gibt es für das Datum schon einen Stand, wird er ersetzt.</p>
+    <textarea id="pT" rows="7" style="font:13px/1.45 ui-monospace,Menlo,monospace" placeholder="DEPOT 30.12.2026 | Trade Republic | Wert 12.345,67 | Investiert 10.000,00&#10;POS Apple | US0378331005 | Stück 3,5 | Wert 650,20 | Investiert 500,00"></textarea>
+    <div id="pPrev" class="small" style="margin:8px 0;min-height:20px"></div>
+    <div class="row sfoot" style="justify-content:space-between;flex-wrap:nowrap"><button class="ghost" data-act="close">Abbrechen</button><button class="pri" data-act="doPaste" style="flex:1;max-width:240px">Übernehmen</button></div>`);
+}
+
 function vMore(v) {
   const accs = accList();
   v.innerHTML = `<section class="card sec"><h2>Excel-Datei</h2>
     <p class="small mute" style="margin:0 0 12px">Deine Daten liegen nur auf diesem Handy. Mit „Speichern“ legst du eine Excel-Sicherung in „Downloads“ ab – die kannst du auf den PC kopieren und hier jederzeit wieder öffnen, z. B. auf einem neuen Handy.</p>
     <div class="small" style="margin-bottom:12px">${D.savedAt ? `Zuletzt gespeichert: <b>${esc(fmtStamp(D.savedAt))}</b>` : 'Noch nicht gespeichert.'}${dirty ? ` · <b style="color:var(--acc)">${dirty} ungespeicherte Änderung${dirty > 1 ? 'en' : ''}</b>` : ''}</div>
     <div style="display:grid;gap:8px"><button class="pri" data-act="save">In Excel speichern</button><button data-act="openXls">Excel-Datei öffnen</button></div></section>
+  <section class="card sec"><h2>Aktien-Depot</h2><p class="small mute" style="margin:0 0 10px">${depots().length ? depots().length + (depots().length > 1 ? ' Depots' : ' Depot') + ' · ' + snaps().length + (snaps().length === 1 ? ' Stand' : ' Stände') : 'Noch kein Depot eingetragen.'}</p><button data-act="goDepot" style="width:100%">Depot öffnen</button></section>
   <section class="card sec"><h2>Kontoauszüge (PDF)</h2>
     <p class="small mute" style="margin:0 0 8px">Eingelesene Auszüge werden nur hier in der App auf diesem Handy aufbewahrt – nicht in der Excel-Datei, nirgends sonst.</p>
     <label class="switch"><input type="checkbox" id="keepPdf" ${D.settings.keepPdf !== false ? 'checked' : ''}> Neue Auszüge in der App aufbewahren</label>
@@ -1017,7 +1157,9 @@ async function saveExcel() {
     ms.slice().reverse().forEach(m => { const s = per[ms.indexOf(m)]; rows.push([mLong(m), r2(s.inc), r2(s.exp), r2(s.save), r2(s.net), s.rate == null || s.rate < -1 ? '' : Math.round(s.rate * 1000) / 1000]); });
     const T = sums(txs); rows.push(['Gesamt', r2(T.inc), r2(T.exp), r2(T.save), r2(T.net), T.rate == null ? '' : Math.round(T.rate * 1000) / 1000]);
     const top = 3;
-    const all = [['Finanzen'], ['Stand ' + fmtStamp(stamp) + ' · ' + txs.length + ' Buchungen · ' + accList().length + ' Konten'], [], ...rows, [], ['Konto', 'Bank', 'Kontostand', 'Stand vom', 'Dein Anteil', 'Anteil %'], ...accList().map(a => { const b = curBal(a.id); return [a.name, a.bank || '', b ? b.v : '', b ? fmtDate(b.d) : '', b ? Math.round(b.v * shareOf(a.id) * 100) / 100 : '', Math.round(shareOf(a.id) * 100) / 100]; }), ['Dein Vermögen', '', '', '', Math.round(accList().reduce((x, a) => x + (curBal(a.id)?.v || 0) * shareOf(a.id), 0) * 100) / 100, '']];
+    const vItems = [...accList().map(a => { const b = curBal(a.id); return { color: a.color, row: [a.name, a.bank || '', b ? b.v : '', b ? fmtDate(b.d) : '', b ? r2(b.v * shareOf(a.id)) : '', Math.round(shareOf(a.id) * 100) / 100] }; }), ...depots().map(p => { const s = lastSnap(p.id); return s && { color: p.color, row: [p.name, 'Aktien-Depot', r2(s.value), fmtDate(s.date), r2(s.value), 1] }; }).filter(Boolean)];
+    const vSum = r2(vItems.reduce((x, it) => x + (typeof it.row[4] === 'number' ? it.row[4] : 0), 0));
+    const all = [['Finanzen'], ['Stand ' + fmtStamp(stamp) + ' · ' + txs.length + ' Buchungen · ' + accList().length + ' Konten' + (depots().length ? ' · ' + depots().length + ' Depot' + (depots().length > 1 ? 's' : '') : '')], [], ...rows, [], ['Konto / Depot', 'Bank / Art', 'Stand', 'Stand vom', 'Dein Anteil', 'Anteil %'], ...vItems.map(it => it.row), ['Dein Vermögen', '', '', '', vSum, '']];
     const ws = X.utils.aoa_to_sheet(all);
     ws['!cols'] = [{ wch: 32 }, { wch: 20 }, { wch: 15 }, { wch: 20 }, { wch: 15 }, { wch: 12 }];
     ws['!merges'] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: 5 } }, { s: { r: 1, c: 0 }, e: { r: 1, c: 5 } }];
@@ -1042,8 +1184,8 @@ async function saveExcel() {
     }
     const kr = top + rows.length + 1;
     for (let c = 0; c < 6; c++) put(ws, kr, c, all[kr][c], HEAD);
-    accList().forEach((a, i) => { for (let c = 0; c < 6; c++) { const st = JSON.parse(JSON.stringify(BASE)); if (c === 0) { st.border = { left: { style: 'thick', color: { rgb: String(a.color).replace('#', '').toUpperCase() } }, bottom: thin }; st.font.bold = true; } if (c === 2 || c === 4) { st.numFmt = MONEY; st.alignment = { horizontal: 'right' }; } if (c === 5) { st.numFmt = '0%'; st.alignment = { horizontal: 'right' }; } const cl = put(ws, kr + 1 + i, c, all[kr + 1 + i][c], st); if (st.numFmt) cl.z = st.numFmt; } });
-    { const rr = kr + 1 + accList().length; for (let c = 0; c < 6; c++) { const st = { font: { bold: true, name: 'Calibri', sz: 12, color: { rgb: 'FFFFFF' } }, fill: solid('FF4F00') }; if (c === 4) { st.numFmt = MONEY; st.alignment = { horizontal: 'right' }; } const cl = put(ws, rr, c, all[rr][c], st); if (st.numFmt) cl.z = st.numFmt; } }
+    vItems.forEach((a, i) => { for (let c = 0; c < 6; c++) { const st = JSON.parse(JSON.stringify(BASE)); if (c === 0) { st.border = { left: { style: 'thick', color: { rgb: String(a.color).replace('#', '').toUpperCase() } }, bottom: thin }; st.font.bold = true; } if (c === 2 || c === 4) { st.numFmt = MONEY; st.alignment = { horizontal: 'right' }; } if (c === 5) { st.numFmt = '0%'; st.alignment = { horizontal: 'right' }; } const cl = put(ws, kr + 1 + i, c, all[kr + 1 + i][c], st); if (st.numFmt) cl.z = st.numFmt; } });
+    { const rr = kr + 1 + vItems.length; for (let c = 0; c < 6; c++) { const st = { font: { bold: true, name: 'Calibri', sz: 12, color: { rgb: 'FFFFFF' } }, fill: solid('FF4F00') }; if (c === 4) { st.numFmt = MONEY; st.alignment = { horizontal: 'right' }; } const cl = put(ws, rr, c, all[rr][c], st); if (st.numFmt) cl.z = st.numFmt; } }
     X.utils.book_append_sheet(wb, ws, 'Übersicht');
   }
 
@@ -1083,10 +1225,23 @@ async function saveExcel() {
     X.utils.book_append_sheet(wb, ws, 'Buchungen');
   }
   X.utils.book_append_sheet(wb, sh([['KontoID', 'Name', 'Bank', 'IBAN', 'Farbe', 'Kontostand', 'Stand vom', 'Anteil %', 'Mitinhaber'], ...accList().map(a => { const b = curBal(a.id); return [a.id, a.name, a.bank || '', a.iban || '', a.color, b ? b.v : '', b ? fmtDate(b.d) : '', Math.round(shareOf(a.id) * 100), (a.coOwners || []).join(', ')]; })], [12, 30, 24, 26, 10, 14, 12, 10, 24], [5]), 'Konten');
+  {
+    const rows = [['Datum', 'Depot', 'Art', 'Name', 'ISIN', 'Stück', 'Wert', 'Investiert', 'G/V', 'G/V %', 'Notiz', 'StandID', 'DepotID']];
+    for (const s of snaps().slice().reverse()) { const p = depById(s.dep), g = gv(s.value, s.invested);
+      rows.push([fmtDate(s.date), p?.name || '', 'Stand', 'Depot gesamt', '', '', r2(s.value), s.invested ?? '', g ? r2(g.abs) : '', g && g.pct != null ? Math.round(g.pct * 10000) / 10000 : '', s.note || '', s.id, s.dep]);
+      for (const x of s.pos || []) { const gg = gv(x.v, x.inv); rows.push([fmtDate(s.date), p?.name || '', 'Position', x.n, x.isin || '', x.qty ?? '', r2(x.v), x.inv ?? '', gg ? r2(gg.abs) : '', gg && gg.pct != null ? Math.round(gg.pct * 10000) / 10000 : '', '', s.id, s.dep]); } }
+    const ws = sh(rows, [11, 24, 10, 30, 15, 9, 14, 14, 13, 9, 20, 12, 12], [6, 7, 8], { mute: [11, 12], noZebra: true });
+    for (let r = 1; r < rows.length; r++) {
+      const stand = rows[r][2] === 'Stand', p = depById(rows[r][12]);
+      for (let c = 0; c < rows[0].length; c++) { const cl = ws[X.utils.encode_cell({ r, c })]; if (!cl) continue; if (stand) { cl.s.font = Object.assign({}, cl.s.font, { bold: true }); cl.s.fill = solid('E9EAEC'); } if (c === 9 && typeof cl.v === 'number') { cl.z = '0.0%'; cl.s.numFmt = '0.0%'; cl.s.alignment = { horizontal: 'right' }; } if ((c === 8 || c === 9) && typeof cl.v === 'number') cl.s.font = Object.assign({}, cl.s.font, { color: { rgb: cl.v >= 0 ? '0F8A54' : 'D23A0C' } }); }
+      if (p) { const cl = ws[X.utils.encode_cell({ r, c: 1 })]; cl.s.border = { left: { style: 'thick', color: { rgb: String(p.color).replace('#', '').toUpperCase() } }, bottom: thin }; }
+    }
+    X.utils.book_append_sheet(wb, ws, 'Depot');
+  }
   X.utils.book_append_sheet(wb, sh([['KontoID', 'Datum', 'Saldo', 'Typ'], ...D.balances.map(b => [b.acc, fmtDate(b.date), b.value, b.end ? 'Ende' : 'Anfang'])], [12, 12, 14, 8], [2]), 'Salden');
   X.utils.book_append_sheet(wb, sh([['KategorieID', 'Name', 'Art', 'Farbe'], ...cats().map(c => [c.id, c.name, c.kind, c.color])], [14, 30, 10, 10]), 'Kategorien');
   X.utils.book_append_sheet(wb, sh([['Suchbegriff', 'IBAN', 'KategorieID', 'Kategorie'], ...(D.settings.rules || []).map(r => [r.k || '', r.iban || '', r.c, catById(r.c).name])], [24, 26, 14, 26]), 'Regeln');
-  X.utils.book_append_sheet(wb, sh([['Feld', 'Wert'], ['Zuletzt aktualisiert', stamp], ['Format', 'finanzen-app-1'], ['Eigene Namen', (D.settings.ownNames || []).join(', ')], ['Gelöschte Buchungen', D.deleted.join(',')], ['Wechselkurse', JSON.stringify(D.settings.rates || {})], ['Reisen', JSON.stringify(D.settings.trips || [])]], [22, 60], [], { noFilter: true }), 'Info');
+  X.utils.book_append_sheet(wb, sh([['Feld', 'Wert'], ['Zuletzt aktualisiert', stamp], ['Format', 'finanzen-app-1'], ['Eigene Namen', (D.settings.ownNames || []).join(', ')], ['Gelöschte Buchungen', D.deleted.join(',')], ['Wechselkurse', JSON.stringify(D.settings.rates || {})], ['Reisen', JSON.stringify(D.settings.trips || [])], ['Depots', JSON.stringify(depots())]], [22, 60], [], { noFilter: true }), 'Info');
   const buf = X.write(wb, { type: 'array', bookType: 'xlsx', cellStyles: true });
   const name = 'Finanzen ' + today() + '.xlsx';
   const blob = new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
@@ -1123,6 +1278,13 @@ async function openExcel(file) {
     nd.deleted = String(info['Gelöschte Buchungen'] || '').split(',').filter(Boolean);
     try { nd.settings.rates = JSON.parse(info['Wechselkurse'] || '{}'); } catch (x) { }
     try { nd.settings.trips = JSON.parse(info['Reisen'] || '[]'); } catch (x) { }
+    try { nd.settings.depots = JSON.parse(info['Depots'] || '[]'); } catch (x) { nd.settings.depots = []; }
+    { const dm = {}, numOrNull = x => x === '' || x == null ? null : Number(x);
+      for (const r of rows('Depot')) { const sid = String(r.StandID || ''); if (!sid) continue; const s = dm[sid] ||= { id: sid, pos: [] };
+        if (r.Art === 'Stand') Object.assign(s, { dep: String(r.DepotID), depName: String(r.Depot || ''), date: isoD(r.Datum), value: Number(r.Wert) || 0, invested: numOrNull(r.Investiert), note: String(r.Notiz || '') });
+        else s.pos.push({ n: String(r.Name || ''), isin: String(r.ISIN || ''), qty: numOrNull(r['Stück']), v: Number(r.Wert) || 0, inv: numOrNull(r.Investiert) }); }
+      nd.depot = Object.values(dm).filter(s => s.dep && s.date);
+      for (const s of nd.depot) { if (!nd.settings.depots.some(p => p.id === s.dep)) nd.settings.depots.push({ id: s.dep, name: s.depName || 'Depot', color: ACC_COLORS[(nd.settings.depots.length + 2) % 8] }); delete s.depName; } }
     D = nd; reapply(); dirty = 0; saveDraft(); closeSheet(); UI.month = allTx()[0]?.date.slice(0, 7) || ymNow(); UI.year = UI.month.slice(0, 4); render();
     toast(`Excel geöffnet: ${Object.keys(D.tx).length} Buchungen · Stand ${fmtStamp(D.savedAt)}`);
   } catch (e) { toast('Konnte die Datei nicht lesen: ' + e.message); }
@@ -1133,6 +1295,9 @@ let confirmKey = null;
 document.addEventListener('click', e => {
   const cp = e.target.closest('[data-copy]'); if (cp) { navigator.clipboard?.writeText(cp.dataset.copy).then(() => toast('Kopiert – jetzt im Chat einfügen'), () => toast('Kopieren nicht möglich – bitte abtippen oder Screenshot')); return; }
   const tb = e.target.closest('[data-toast]'); if (tb) { const a = $('#toast')._a; $('#toast').classList.remove('on'); a?.run(); return; }
+  const tn = e.target.closest('[data-trend]'); if (tn) { UI.trend = tn.dataset.trend === 'all' ? 'all' : +tn.dataset.trend; try { localStorage.setItem('finanzen.trend', JSON.stringify(UI.trend)); } catch (x) { } render(); return; }
+  const gm = e.target.closest('[data-gomonth]'); if (gm) { UI.mode = 'month'; UI.month = gm.dataset.gomonth; UI.year = UI.month.slice(0, 4); render(); scrollTo({ top: 0, behavior: 'smooth' }); return; }
+  const sn = e.target.closest('[data-snap]'); if (sn) { snapSheet(sn.dataset.snap); return; }
   const md = e.target.closest('[data-mode]'); if (md) { UI.mode = md.dataset.mode; render(); return; }
   const sp = e.target.closest('[data-step]'); if (sp) { const k = +sp.dataset.step; if (UI.mode === 'month') UI.month = addM(UI.month, k); else UI.year = String(+UI.year + k); render(); return; }
   const ac = e.target.closest('[data-acct]'); if (ac) { UI.acct = ac.dataset.acct; render(); return; }
@@ -1148,6 +1313,27 @@ document.addEventListener('click', e => {
   const b = e.target.closest('[data-act]'); if (!b) return;
   const act = b.dataset.act;
   if (act === 'add') newSheet();
+  if (act === 'goDepot') location.hash = 'depot';
+  if (act === 'backHome') location.hash = 'home';
+  if (act === 'snapNew') snapSheet(null);
+  if (act === 'snapPaste') pasteSheet();
+  if (act === 'useHint') { $('#sI').value = (+b.dataset.v).toFixed(2).replace('.', ','); }
+  if (act === 'saveSnap') {
+    let dep = $('#sDep').value;
+    if (dep === '__new') { const nm = $('#sNew').value.trim(); if (!nm) { toast('Bitte einen Namen für das Depot eingeben'); return; } dep = ensureDepot(nm); }
+    const val = numDE($('#sV').value); if (val == null) { toast('Bitte den Depotwert eintragen'); return; }
+    const inv = $('#sI').value.trim() ? numDE($('#sI').value) : null;
+    const old = UI.snap ? (D.depot || []).find(x => x.id === UI.snap) : null;
+    upsertSnap({ id: UI.snap || undefined, dep, date: $('#sD').value || today(), value: val, invested: inv, note: $('#sN').value.trim(), pos: old?.pos || [] });
+    closeSheet(); touch(); toast('Depot-Stand gespeichert – denk ans Excel-Speichern');
+  }
+  if (act === 'delSnap') { if (confirmKey !== 'snap') { confirmKey = 'snap'; b.textContent = 'Wirklich löschen?'; b.classList.add('pri'); return; } confirmKey = null; D.depot = (D.depot || []).filter(x => x.id !== UI.snap); closeSheet(); touch(); toast('Stand gelöscht'); }
+  if (act === 'doPaste') {
+    const res = parseDepotCode($('#pT').value); if (!res.out.length) { toast('Kein gültiger Code gefunden'); return; }
+    for (const x of res.out) upsertSnap({ dep: ensureDepot(x.name), date: x.date, value: x.value, invested: x.invested, note: x.note, pos: x.pos });
+    closeSheet(); touch(res.out.length); toast(res.out.length === 1 ? 'Depot-Stand übernommen' : res.out.length + ' Depot-Stände übernommen');
+  }
+  if (act === 'delDep') { const id = b.dataset.id; if (confirmKey !== 'dep' + id) { confirmKey = 'dep' + id; b.textContent = 'Wirklich? Alle Stände dieses Depots werden gelöscht'; b.classList.add('pri'); return; } confirmKey = null; D.settings.depots = depots().filter(p => p.id !== id); D.depot = (D.depot || []).filter(s => s.dep !== id); touch(); toast('Depot gelöscht'); }
   if (act === 'backMore') history.length > 1 ? history.back() : (location.hash = 'mehr');
   if (act === 'newTrip' || act === 'addTrip') {
     const tr = { id: 'r' + hash(String(Date.now())), name: b.dataset.name || 'Neue Reise', from: b.dataset.from || today(), to: b.dataset.to || today(), hideFix: true };
@@ -1224,6 +1410,8 @@ document.addEventListener('change', e => {
   if (t.id === 'pdfIn') { importPdfs(t.files); t.value = ''; }
   if (t.id === 'xlsIn') { if (t.files[0]) openExcel(t.files[0]); t.value = ''; }
   if (t.id === 'always') UI.always = t.checked;
+  if (t.id === 'sDep') { $('#sNewRow').hidden = t.value !== '__new'; return; }
+  if (t.dataset.depf) { const p = depById(t.dataset.id); const v = t.value.trim(); if (p && v && p[t.dataset.depf] !== v) { p[t.dataset.depf] = v; touch(); } return; }
   if (t.dataset.catf) { const c = cats().find(x => x.id === t.dataset.id); const v = t.value.trim(); if (c && v && c[t.dataset.catf] !== v) { c[t.dataset.catf] = v; touch(); } return; }
   if (t.id === 'keepPdf') { D.settings.keepPdf = t.checked; saveDraft(); toast(t.checked ? 'Neue Auszüge werden aufbewahrt' : 'Neue Auszüge werden nicht mehr aufbewahrt'); }
   if (t.id === 'nC') { $('#rateRow').hidden = t.value === 'EUR'; if (t.value !== 'EUR') loadRate(t.value); }
@@ -1235,9 +1423,11 @@ document.addEventListener('change', e => {
     if (JSON.stringify(a[f]) !== JSON.stringify(v)) { a[f] = v; if (f === 'iban' || f === 'coOwners') { const n = reapply(); if (f === 'coOwners' && n) toast(n + (n === 1 ? ' Buchung' : ' Buchungen') + ' als Einlage/Entnahme des Mitinhabers erkannt'); } touch(); } }
 });
 let rT; document.addEventListener('input', e => { if (e.target.id === 'rK') { clearTimeout(rT); rT = setTimeout(() => { const raw = e.target.value.trim().toLowerCase(), el = $('#rPrev'); if (!el) return; if (!raw) { el.textContent = ''; return; } const ibx = raw.replace(/\s/g, '').toUpperCase(); const n = Object.values(D.tx).filter(t => ((t.payee || '') + ' ' + (t.text || '')).toLowerCase().includes(raw) || (ibx.length > 8 && cpIban(t) === ibx)).length; el.textContent = n ? `Passt auf ${n} vorhandene Buchung${n === 1 ? '' : 'en'}` : 'Passt noch auf keine Buchung'; }, 200); } });
+document.addEventListener('input', e => { if (e.target.id !== 'pT') return; const res = parseDepotCode(e.target.value), el = $('#pPrev'); if (!el) return;
+  el.innerHTML = res.out.map(x => `<div class="in">✓ ${esc(x.name)} · ${fmtDate(x.date)} · <b class="num">${eur(x.value)}</b>${x.invested != null ? ' · investiert ' + eur(x.invested) : ''}${x.pos.length ? ' · ' + x.pos.length + ' Positionen' : ''}</div>`).join('') + res.err.slice(0, 3).map(x => `<div class="out tiny">✕ ${esc(x)}</div>`).join(''); });
 let qT; document.addEventListener('input', e => { if (e.target.id === 'q') { UI.q = e.target.value; clearTimeout(qT); qT = setTimeout(() => { const p = e.target.selectionStart; render(); const q = $('#q'); if (q) { q.focus(); try { q.setSelectionRange(p, p); } catch (x) { } } }, 250); } });
 
-const route = () => { const h = location.hash.slice(1); UI.tab = ['home', 'liste', 'zuordnen', 'mehr', 'reise'].includes(h) ? h : 'home'; if (h !== 'liste') { UI.q = ''; } scrollTo(0, 0); render(); };
+const route = () => { const h = location.hash.slice(1); UI.tab = ['home', 'liste', 'zuordnen', 'mehr', 'reise', 'depot'].includes(h) ? h : 'home'; if (h !== 'liste') { UI.q = ''; } scrollTo(0, 0); render(); };
 addEventListener('hashchange', route);
 
 const hot = window.claude?.hot;
@@ -1245,6 +1435,7 @@ hot?.snapshot(() => ({ mode: UI.mode, month: UI.month, year: UI.year, acct: UI.a
 const start = d => {
   loadDraft();
   const latest = allTx()[0]?.date.slice(0, 7);
+  try { const tv = JSON.parse(localStorage.getItem('finanzen.trend') || '6'); if ([6, 12, 'all'].includes(tv)) UI.trend = tv; } catch (x) { }
   Object.assign(UI, { mode: d?.mode || 'month', month: d?.month || latest || ymNow(), year: d?.year || (latest || ymNow()).slice(0, 4), acct: d?.acct || 'all', cat: d?.cat || '', trip: d?.trip || null });
   route();
   loadPdfMeta().then(() => { if (UI.tab === 'mehr') render(); });
