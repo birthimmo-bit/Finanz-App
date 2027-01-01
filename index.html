@@ -82,6 +82,12 @@ input,select{border:1px solid var(--line);background:var(--card);border-radius:1
 <div class="sheetbg" id="sheetbg"></div>
 <div class="sheet" id="sheet" role="dialog" aria-modal="true"><div class="grab"></div><div class="wrap" id="sheetBody"></div></div>
 <div class="toast" id="toast"></div>
+<div id="lock" hidden><div class="lockin"><div class="brand" style="justify-content:center;font-size:22px"><i>€</i>Finanzen</div>
+  <p class="mute" style="margin:18px 0 22px">Gesperrt</p>
+  <button class="pri" id="unlockBtn" style="min-width:220px;min-height:54px">🔒 Mit Fingerabdruck entsperren</button>
+  <div id="lockMsg" class="small" style="margin-top:14px;min-height:20px"></div>
+  <button class="ghost tiny" id="lockReset" style="margin-top:40px">Geht nicht mehr? Daten auf diesem Handy löschen</button></div></div>
+<style>#lock{position:fixed;inset:0;z-index:100;background:var(--bg);display:grid;place-items:center;text-align:center;padding:24px}#lock[hidden]{display:none}body.locked #view,body.locked header,body.locked .nav{visibility:hidden}</style>
 <input type="file" id="pdfIn" accept="application/pdf,.pdf" multiple hidden>
 <input type="file" id="shotIn" accept="image/*" hidden>
 <input type="file" id="xlsIn" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
@@ -445,7 +451,7 @@ const today = () => new Date().toLocaleDateString('sv');
 const ymNow = () => today().slice(0, 7);
 const addM = (ym, k) => { let y = +ym.slice(0, 4), m = +ym.slice(5, 7) - 1 + k; y += Math.floor(m / 12); m = ((m % 12) + 12) % 12; return y + '-' + String(m + 1).padStart(2, '0'); };
 const fmtStamp = iso => { if (!iso) return ''; const d = new Date(iso); return d.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: '2-digit' }) + ', ' + d.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }); };
-const APPV = 'v14';
+const APPV = 'v16';
 const _tb = new URL('lib/tess/', location.href).href;
 const TESS = { main: _tb + 'tesseract.min.js', worker: _tb + 'worker.min.js', core: _tb, lang: _tb.replace(/\/$/, '') };
 const ACC_COLORS = ['#ff4f00', '#1240e0', '#0f9d6b', '#b23bd1', '#e0a100', '#00a3c4', '#d1355b', '#5b6b7f'];
@@ -665,8 +671,8 @@ function ensureDepot(name) { const f = depots().find(p => p.name.toLowerCase() =
 function upsertSnap(s) {
   D.depot ||= [];
   const i = s.id ? D.depot.findIndex(x => x.id === s.id) : D.depot.findIndex(x => x.dep === s.dep && x.date === s.date);
-  if (i >= 0) { const old = D.depot[i]; if (!s.pos?.length && old.dep === s.dep && old.date === s.date) s.pos = old.pos || []; s.id = old.id; D.depot[i] = s; }
-  else { s.id = 's' + hash(s.dep + '|' + s.date + '|' + Date.now() + Math.random()); D.depot.push(s); }
+  if (i >= 0) { const old = D.depot[i]; if (s.pos === undefined) s.pos = old.dep === s.dep && old.date === s.date ? old.pos || [] : []; s.id = old.id; D.depot[i] = s; }
+  else { s.pos ||= []; s.id = 's' + hash(s.dep + '|' + s.date + '|' + Date.now() + Math.random()); D.depot.push(s); }
 }
 function parseDepotCode(txt) {
   const out = [], err = []; let cur = null;
@@ -714,20 +720,21 @@ function tradesOf(dep) {
   return out;
 }
 function holdings(dep, atDate) {
-  const base = snaps(dep).filter(s => (!atDate || s.date <= atDate) && (s.pos || []).some(x => x.isin && x.qty != null)).pop();
-  const h = {}; for (const x of base?.pos || []) if (x.isin && x.qty != null) h[x.isin] = { isin: x.isin, n: x.n, qty: x.qty, inv: x.inv ?? 0 };
+  const base = snaps(dep).filter(s => (!atDate || s.date <= atDate) && (s.pos || []).some(x => x.qty != null && x.inv != null)).pop();
+  const h = {}; for (const x of base?.pos || []) if (x.qty != null) h[x.isin || 'n:' + x.n] = { isin: x.isin || '', n: x.n, qty: x.qty, inv: x.inv ?? 0 };
+  const find = t => { if (h[t.isin]) return h[t.isin]; const k = Object.keys(h).find(k => k.startsWith('n:') && matchHolding(t.name, [h[k]])); if (!k) return null; const x = h[k]; delete h[k]; x.isin = t.isin; return h[t.isin] = x; };
   let realized = 0; const unknown = [];
   const trs = tradesOf(dep).filter(t => (!base || t.date > base.date) && (!atDate || t.date <= atDate));
   for (const t of trs) {
-    if (!t.sell) { const x = h[t.isin] ||= { isin: t.isin, n: t.name, qty: 0, inv: 0 }; x.qty += t.qty; x.inv += t.amt; continue; }
-    const x = h[t.isin];
+    if (!t.sell) { const x = find(t) || (h[t.isin] = { isin: t.isin, n: t.name, qty: 0, inv: 0 }); x.qty += t.qty; x.inv += t.amt; continue; }
+    const x = find(t);
     if (!x || x.qty <= 0) { unknown.push(t); continue; }
     const frac = Math.min(1, t.qty / x.qty); realized += t.amt - x.inv * frac; x.inv *= 1 - frac; x.qty -= t.qty;
-    if (x.qty < 1e-6) delete h[t.isin];
+    if (x.qty < 1e-6) delete h[x.isin || t.isin];
   }
   const pos = Object.values(h).map(x => Object.assign(x, { qty: Math.round(x.qty * 1e6) / 1e6, inv: Math.round(x.inv * 100) / 100 }));
   const divIsins = new Set(); for (const t of Object.values(D.tx)) { const mm = (t.text || '').match(/Dividend for ISIN ([A-Z]{2}[A-Z0-9]{9}\d)/i); if (mm && (!depById(dep)?.acc || t.acc === depById(dep).acc)) divIsins.add(mm[1]); }
-  const missing = [...divIsins].filter(i => !h[i]).length + new Set(unknown.map(t => t.isin)).size;
+  const nameOnly = Object.values(h).filter(x => !x.isin).length, missing = Math.max(0, [...divIsins].filter(i => !h[i]).length - nameOnly) + new Set(unknown.map(t => t.isin)).size;
   return { pos, inv: Math.round(pos.reduce((a, x) => a + x.inv, 0) * 100) / 100, base, trades: trs.length, realized, unknown, missing };
 }
 const nameKey = s => String(s || '').toLowerCase().replace(/[^a-zäöüß0-9 ]/g, ' ').split(/\s+/).filter(w => w.length >= 3 && !['inc', 'the', 'corp', 'aktie', 'ag'].includes(w));
@@ -741,37 +748,91 @@ async function ocrWorker(onp) {
   return _tw;
 }
 const AMT_RE = /([+\-−–]?)\s?(\d{1,3}(?:[.\s]\d{3})*,\d{2})\s?€/g;
-function parseShot(lines, H) {
+function parseShot(lines, H, onlyPos) {
   const L = lines.map(l => ({ t: l.text.replace(/\s+/g, ' ').trim(), y: l.bbox.y0, h: l.bbox.y1 - l.bbox.y0 })).filter(l => l.t);
   const withAmt = L.map(l => { const a = [...l.t.matchAll(AMT_RE)]; return Object.assign(l, { amts: a.map(x => ({ sign: x[1], v: numDE(x[2]), i: x.index })) }); }).filter(l => l.amts.length);
   if (!withAmt.length) return null;
   const top = withAmt.filter(l => l.y < H * 0.5 && !l.amts[0].sign);
-  const main = (top.length ? top : withAmt).slice().sort((a, b) => b.h - a.h)[0];
+  const main = onlyPos ? null : (top.length ? top : withAmt).slice().sort((a, b) => b.h - a.h)[0];
   const skip = /^(depot|investments?|portfolio|watchlist|verfügbar|cash|guthaben|gesamt|summe|performance|rendite|heute|seit|1t|1w|1m|1j|max|kaufen|verkaufen|sparplan)/i;
   const pos = [];
   for (const l of withAmt) {
-    if (l === main || l.y <= main.y + main.h) continue;
+    if (main && (l === main || l.y <= main.y + main.h)) continue;
     const a = l.amts.find(x => !x.sign); if (!a) continue;
     const name = l.t.slice(0, a.i).replace(/[^A-Za-zÄÖÜäöüß0-9 .&\-]/g, ' ').replace(/\s+/g, ' ').trim();
     if (name.replace(/[^A-Za-zÄÖÜäöüß]/g, '').length < 3 || skip.test(name)) continue;
     pos.push({ n: name, v: a.v });
   }
+  if (!main) return { value: null, pos, perf: null, perfSince: false };
   const pl = withAmt.filter(l => l !== main && l.y > main.y && l.y < main.y + main.h * 4 && /%/.test(l.t)).sort((a, b) => a.y - b.y)[0];
   let perf = null, perfSince = false;
   if (pl) { const a = pl.amts[0]; perf = a.v * (/[-−–▼]/.test(a.sign + pl.t.slice(0, a.i)) ? -1 : 1); perfSince = /seit kauf|gesamt|max|all time|insgesamt/i.test(pl.t); }
   return { value: main.amts[0].v, pos: pos.filter(x => !pl || x !== pl), perf, perfSince };
 }
-async function readShot(file) {
-  openSheet(`<h2 style="font-size:20px;margin-bottom:8px">Screenshot wird gelesen …</h2><p class="small mute">Die Texterkennung läuft hier auf deinem Handy. Der Screenshot wird nirgends hochgeladen. Beim ersten Mal dauert es etwas länger.</p><div class="small" id="ocrP" style="margin:12px 0">Starte …</div>`);
+async function readShot(file, add) {
+  if (add) { const el = $('#ocrMore'); if (el) el.innerHTML = '<div class="card small" style="padding:10px 12px;margin-top:8px" id="ocrP">Lese weiteren Screenshot …</div>'; }
+  else openSheet(`<h2 style="font-size:20px;margin-bottom:8px">Screenshot wird gelesen …</h2><p class="small mute">Die Texterkennung läuft hier auf deinem Handy. Der Screenshot wird nirgends hochgeladen. Beim ersten Mal dauert es etwas länger.</p><div class="small" id="ocrP" style="margin:12px 0">Starte …</div>`);
   try {
     const w = await ocrWorker(x => { const el = $('#ocrP'); if (el && x.status) el.textContent = ({ 'loading tesseract core': 'Lade Texterkennung', 'initializing tesseract': 'Starte', 'loading language traineddata': 'Lade deutsche Sprache', 'initializing api': 'Bereite vor', 'recognizing text': 'Lese Text' }[x.status] || x.status) + (x.progress ? ' · ' + Math.round(x.progress * 100) + ' %' : ''); });
     const bmp = await createImageBitmap(file); const H = bmp.height; bmp.close?.();
     const res = await (await w).recognize(file, {}, { blocks: true, text: true });
     const lines = []; for (const b of res.data.blocks || []) for (const pa of b.paragraphs || []) for (const ln of pa.lines || []) lines.push(ln);
-    const got = parseShot(lines, H);
+    const got = parseShot(lines, H, add);
+    if (add) { const n = got ? mergePos(got.pos) : 0; toast(!got || !got.pos.length ? 'In diesem Screenshot habe ich keine Positionen gefunden' : n ? n + (n === 1 ? ' Position' : ' Positionen') + ' dazugekommen' : 'Keine neuen Positionen – die sind alle schon drin'); posBox(); return; }
     if (!got) { closeSheet(); toast('Im Screenshot habe ich keinen Betrag gefunden. Trag den Wert bitte von Hand ein.'); snapSheet(null); return; }
     UI.shot = got; snapSheet(null, got);
-  } catch (e) { closeSheet(); toast('Texterkennung fehlgeschlagen: ' + e.message); }
+  } catch (e) { if (add) posBox(); else closeSheet(); toast('Texterkennung fehlgeschlagen: ' + e.message); }
+}
+/* Positionen im Stand-Formular */
+const sheetDep = () => { const v = $('#sDep')?.value; return v && v !== '__new' ? v : null; };
+const sheetHold = () => { const d = sheetDep(); return d ? holdings(d, $('#sD')?.value || today()).pos : []; };
+function withHolding(x, hp) { const h = (x.isin && hp.find(y => y.isin === x.isin)) || matchHolding(x.n, hp); return h ? Object.assign(x, { isin: x.isin || h.isin, qty: x.qty ?? h.qty, inv: x.inv ?? h.inv }) : x; }
+function samePos(a, b) { if (a.isin && b.isin) return a.isin === b.isin; const ka = nameKey(a.n), kb = nameKey(b.n); return ka.length && kb.length && ka[0] === kb[0]; }
+function mergePos(list) {
+  const P = UI.editPos ||= [], hp = sheetHold(); let n = 0;
+  for (const x of list) { const y = withHolding({ n: x.n, isin: '', qty: null, v: x.v, inv: null }, hp); const ex = P.find(z => samePos(z, y)); if (ex) { if (ex.v == null) ex.v = y.v; continue; } P.push(y); n++; }
+  return n;
+}
+function posBox() {
+  const el = $('#posBox'); if (!el) return;
+  const P = UI.editPos || [], f = n => n == null ? '' : String(Math.round(n * 1e6) / 1e6).replace('.', ',');
+  const sum = P.reduce((a, x) => a + (x.v || 0), 0), sumInv = P.reduce((a, x) => a + (x.inv || 0), 0), val = numDE($('#sV')?.value);
+  const allInv = P.length && P.every(x => x.inv != null), hp = sheetHold(), missingH = hp.filter(h => !P.some(x => samePos(x, h)));
+  el.innerHTML = `<div class="row" style="justify-content:space-between;margin:14px 0 4px"><b>Positionen${P.length ? ' (' + P.length + ')' : ''}</b>${P.length ? `<span class="tiny mute num">Summe ${eur(sum)}</span>` : ''}</div>
+    ${P.length ? '' : '<p class="tiny mute" style="margin:0 0 6px">Noch keine Positionen. Sie sind optional, zeigen dir aber die Aufteilung und den Gewinn pro Aktie.</p>'}
+    ${P.map((x, i) => UI.posOpen === i ? `<div class="card" style="padding:10px 12px;margin:6px 0;border-color:var(--acc)">
+        <label class="field"><span>Name</span><input data-posf="n" data-i="${i}" value="${esc(x.n)}" placeholder="z. B. Apple"></label>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px"><label class="field"><span>Wert €</span><input data-posf="v" data-i="${i}" inputmode="decimal" value="${x.v == null ? '' : x.v.toFixed(2).replace('.', ',')}"></label><label class="field"><span>Kaufwert €</span><input data-posf="inv" data-i="${i}" inputmode="decimal" value="${x.inv == null ? '' : x.inv.toFixed(2).replace('.', ',')}"></label></div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px"><label class="field"><span>Stück</span><input data-posf="qty" data-i="${i}" inputmode="decimal" value="${f(x.qty)}"></label><label class="field"><span>ISIN (optional)</span><input data-posf="isin" data-i="${i}" value="${esc(x.isin || '')}" autocapitalize="characters"></label></div>
+        <div class="row" style="justify-content:space-between;flex-wrap:nowrap"><button class="ghost" data-act="posDel" data-i="${i}" style="padding-left:0">Entfernen</button><button class="pri" data-act="posDone">Fertig</button></div></div>`
+      : `<button class="tx" data-posopen="${i}" style="padding:8px 2px"><span class="ic" style="background:${POS_COLORS[i % POS_COLORS.length]};width:30px;height:30px;font-size:13px">${esc((x.n || '?').charAt(0).toUpperCase())}</span><span style="min-width:0"><div class="p">${esc(x.n || 'Ohne Name')}</div><div class="s">${x.qty != null ? f(x.qty) + ' Stück · ' : ''}${x.inv != null ? 'Kaufwert ' + eur0(x.inv) : '<span style="color:var(--out)">Kaufwert fehlt</span>'}</div></span><span class="a num">${x.v != null ? eur0(x.v) : '<span class="tiny" style="color:var(--out)">Wert fehlt</span>'}${x.v != null && x.inv ? `<div class="tiny ${x.v >= x.inv ? 'in' : 'out'}" style="font-weight:400">${pctTxt((x.v - x.inv) / x.inv)}</div>` : ''}</span></button>`).join('')}
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px"><button data-act="posAdd">+ Position</button><button data-act="shotMore">📷 Weiterer Screenshot</button></div>
+    ${missingH.length ? `<button class="ghost tiny" data-act="posFromHold" style="margin-top:4px;padding-left:0;text-align:left">${missingH.length} ${missingH.length === 1 ? 'Aktie' : 'Aktien'} aus deinen Käufen fehlt hier noch – übernehmen</button>` : ''}
+    ${P.length && val != null && Math.abs(sum - val) >= 1 ? `<div class="tiny mute" style="margin-top:6px">Die Positionen ergeben ${eur(sum)}, der Depotwert ist ${eur(val)} (${sgnEur(sum - val)}). Vielleicht fehlt noch eine Position oder das Guthaben im Depot.</div><button class="ghost tiny" data-act="valFromPos" style="padding-left:0">Depotwert auf ${eur(sum)} setzen</button>` : ''}
+    ${allInv ? `<button class="ghost tiny" data-act="invFromPos" style="padding-left:0;display:block">Kaufwert = Summe der Positionen (${eur(sumInv)})</button>` : ''}
+    <div id="ocrMore"></div>`;
+}
+
+/* Vermögensverlauf: Konten (dein Anteil) + Depot am Monatsende */
+function balAt(acc, date) { let v = null; for (const [k, val] of balancePts(acc)) { if (k.slice(0, 10) <= date) v = val; else break; } return v; }
+function wealthSeries() {
+  const accs = accList().filter(a => balancePts(a.id).length); if (!accs.length) return [];
+  const startD = accs.map(a => balancePts(a.id)[0][0].slice(0, 10)).sort().pop(), end = today();
+  const pts = []; let mth = startD.slice(0, 7);
+  const monthEnd = ym => { const [y, mo] = ym.split('-').map(Number); return new Date(Date.UTC(y, mo, 0)).toISOString().slice(0, 10); };
+  while (mth <= end.slice(0, 7) && pts.length < 240) { const d = monthEnd(mth) < end ? monthEnd(mth) : end; if (d >= startD) { const k = accs.reduce((x, a) => x + (balAt(a.id, d) || 0) * shareOf(a.id), 0), dp = depTotal(d)?.v || 0; pts.push({ d, v: k + dp, k, dp }); } mth = addM(mth, 1); }
+  return pts;
+}
+function wealthCard() {
+  const ser = wealthSeries(); if (!ser.length) return '';
+  const now = ser[ser.length - 1], prev = ser.length > 1 ? ser[ser.length - 2] : null, first = ser[0];
+  const dm = prev ? now.v - prev.v : null, c = ser.length < 2 || now.v >= first.v ? '#3ccf8e' : '#ff7a4d';
+  const depStart = snaps()[0]?.date;
+  return `<section class="card sec"><div class="row" style="justify-content:space-between"><h2 style="margin:0">Dein Vermögen</h2><span class="tiny mute">Konten${depots().length ? ' + Depot' : ''}</span></div>
+    <div class="num" style="font-size:30px;font-weight:600;margin:6px 0 0">${eur0(now.v)}</div>
+    ${dm != null ? `<div class="small num ${dm >= 0 ? 'in' : 'out'}">${dm >= 0 ? '+' : ''}${eur0(dm)} zum Vormonat${ser.length > 2 ? ` <span class="mute">· ${now.v - first.v >= 0 ? '+' : ''}${eur0(now.v - first.v)} seit ${fmtDate(first.d)}</span>` : ''}</div>` : ''}
+    ${ser.length > 1 ? `<div style="margin-top:12px">${lineChart(ser.map(p => ({ d: p.d, v: p.v, inv: null })), { c, h: 80 })}</div><div class="row tiny mute" style="justify-content:space-between;margin-top:4px;flex-wrap:nowrap"><span>${mShort(first.d.slice(0, 7))} ${first.d.slice(2, 4)}</span>${depStart && depStart > first.d ? `<span>Depot ab ${fmtDate(depStart)}</span>` : ''}<span>heute</span></div>` : ''}
+  </section>`;
 }
 
 function depHome() {
@@ -843,7 +904,7 @@ function vHome(v) {
   const mlab = (m, i) => ms.length <= 12 ? mShort(m) : (i % lstep === 0 ? mShort(m).slice(0, 3) + " '" + m.slice(2, 4) : '');
   const depT = UI.acct === 'all' ? depTotal() : null;
   const accs = UI.acct === 'all' ? accList() : accList().filter(a => a.id === UI.acct);
-  v.innerHTML = scopeBar() + `
+  v.innerHTML = (UI.acct === 'all' ? wealthCard() : '') + scopeBar() + `
   <section class="inst">
     <div class="row" style="justify-content:space-between"><span class="lbl">Einnahmen und Ausgaben · ${esc(scopeLabel())}</span><span class="lbl">${txs.length} Buchungen</span></div>
     <div class="ring">${ring(s.inc + s.exp > 0 ? [{ v: s.inc, c: '#3ccf8e', t: 'Einnahmen ' + eur(s.inc) }, { v: s.exp, c: '#ff4f00', t: 'Ausgaben ' + eur(s.exp) }] : [{ v: 1, c: '#34383e' }])}
@@ -960,13 +1021,13 @@ function depCard(p) {
 }
 function holdCard(p) {
   const H = holdings(p.id); if (!H.pos.length && !H.trades && !H.missing) return '';
-  const ls = lastSnap(p.id), vOf = x => { const m2 = (ls?.pos || []).find(y => (y.isin && y.isin === x.isin) || (!y.isin && matchHolding(y.n, [x]))); return m2 ? m2.v : null; };
+  const ls = lastSnap(p.id), vOf = x => { const m2 = (ls?.pos || []).find(y => (y.isin && y.isin === x.isin) || (!y.isin && matchHolding(y.n, [x]))); return m2 && (m2.qty == null || Math.abs(m2.qty - x.qty) < 1e-4) ? m2.v : null; };
   return `<section class="card sec"><h2>Bestand laut Käufen und Verkäufen</h2>
     <p class="tiny mute" style="margin:-4px 0 8px">${esc(p.name)} · ${H.base ? 'Startbestand vom ' + fmtDate(H.base.date) + ' + ' : ''}${H.trades} Käufe/Verkäufe aus deinen Auszügen</p>
     ${H.pos.sort((a, b) => b.inv - a.inv).map(x => { const v = vOf(x), g = v != null ? gv(v, x.inv) : null; return `<div class="row" style="flex-wrap:nowrap;padding:8px 0;border-bottom:1px solid var(--line);gap:10px"><span style="flex:1;min-width:0"><div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(x.n)}</div><div class="tiny mute">${String(x.qty).replace('.', ',')} Stück · Kaufwert ${eur(x.inv)}</div></span><span class="num" style="text-align:right">${v != null ? eur0(v) : '<span class="tiny mute">Wert offen</span>'}${g ? `<div class="tiny ${g.abs >= 0 ? 'in' : 'out'}">${pctTxt(g.pct)}</div>` : ''}</span></div>`; }).join('')}
     <div class="row small" style="justify-content:space-between;margin-top:8px"><span>Kaufwert gesamt</span><b class="num">${eur(H.inv)}</b></div>
     ${Math.abs(H.realized) > 0.005 ? `<div class="row tiny mute" style="justify-content:space-between"><span>Realisiert bei Verkäufen</span><span class="num ${H.realized >= 0 ? 'in' : 'out'}">${sgnEur(H.realized)}</span></div>` : ''}
-    ${H.missing ? `<div class="card" style="padding:12px;margin-top:10px;border-color:var(--acc)"><div class="small"><b>${H.missing} ${H.missing === 1 ? 'Wert' : 'Werte'} ohne Kaufdaten</b></div><div class="tiny mute" style="margin-top:4px">Du hast Dividenden oder Verkäufe von Aktien, deren Kauf vor deinem ersten eingelesenen Auszug lag. Damit Kaufwert und Gewinn stimmen, braucht die App einmal einen Startbestand mit Stückzahl und Kaufwert je Position, zum Beispiel als Code von Claude aus einem Screenshot deiner Positionen.</div></div>` : ''}
+    ${H.missing ? `<div class="card" style="padding:12px;margin-top:10px;border-color:var(--acc)"><div class="small"><b>${H.missing} ${H.missing === 1 ? 'Wert' : 'Werte'} ohne Kaufdaten</b></div><div class="tiny mute" style="margin-top:4px">Du hast Dividenden oder Verkäufe von Aktien, deren Kauf vor deinem ersten eingelesenen Auszug lag. Damit Kaufwert und Gewinn stimmen, trag beim nächsten Stand für diese Aktien einmal Stückzahl und Kaufwert ein (Position antippen). Das gilt dann als Startbestand, alle späteren Käufe rechnet die App selbst dazu.</div></div>` : ''}
   </section>`;
 }
 function vDepot(v) {
@@ -990,7 +1051,7 @@ function vDepot(v) {
   ${hint.n && !depots().some(p => holdings(p.id).trades) ? `<p class="tiny mute" style="margin:12px 4px">Laut deinen Buchungen in „Investieren & Sparen“ hast du bisher ${eur0(hint.s)} angelegt. Das kannst du beim Eintragen als „investiert“ übernehmen, wenn das alles ins Depot ging.</p>` : ''}`;
 }
 function snapSheet(id, shot) {
-  const s = id ? (D.depot || []).find(x => x.id === id) : null; UI.snap = s ? s.id : null; UI.shot = shot || null;
+  const s = id ? (D.depot || []).find(x => x.id === id) : null; UI.snap = s ? s.id : null; UI.shot = shot || null; UI.posOpen = null;
   const f = n => n == null ? '' : n.toFixed(2).replace('.', ',');
   const dep0 = s ? s.dep : depots()[0]?.id, Hh = dep0 ? holdings(dep0, s?.date || today()) : null;
   const complete = Hh && Hh.pos.length && !Hh.missing;
@@ -1008,14 +1069,17 @@ function snapSheet(id, shot) {
     <label class="field"><span>Depot</span><select id="sDep">${depots().map(p => `<option value="${esc(p.id)}"${(s ? s.dep : depots()[0]?.id) === p.id ? ' selected' : ''}>${esc(p.name)}</option>`).join('')}<option value="__new"${depots().length ? '' : ' selected'}>+ Neues Depot …</option></select></label>
     <label class="field" id="sNewRow" ${depots().length ? 'hidden' : ''}><span>Name des Depots</span><input id="sNew" placeholder="z. B. Trade Republic Depot"></label>
     <label class="field"><span>Datum</span><input id="sD" type="date" value="${esc(s?.date || today())}"></label>
-    ${shot ? `<div class="card" style="padding:10px 12px;margin-bottom:10px;border-color:var(--in)"><div class="small"><b>Aus dem Screenshot erkannt</b> – bitte kurz prüfen</div>${shot.pos.length ? `<div class="tiny mute" style="margin-top:4px">${shot.pos.length} Positionen: ${shot.pos.slice(0, 6).map(x => esc(x.n) + ' ' + eur0(x.v)).join(' · ')}${shot.pos.length > 6 ? ' …' : ''}</div><label class="switch"><input type="checkbox" id="sPos" checked> Positionen übernehmen</label>` : ''}</div>` : ''}
+    ${shot ? `<div class="card" style="padding:10px 12px;margin-bottom:10px;border-color:var(--in)"><div class="small"><b>Aus dem Screenshot erkannt</b> – bitte kurz prüfen</div><div class="tiny mute" style="margin-top:4px">Depotwert${shot.pos.length ? ' und ' + shot.pos.length + ' Positionen' : ''}. Fehlt etwas, füg unten einen weiteren Screenshot hinzu oder ergänze es von Hand.</div></div>` : ''}
     <label class="field"><span>Depotwert in €</span><input id="sV" inputmode="decimal" value="${f(shot ? shot.value : s?.value)}" placeholder="z. B. 12.345,67"></label>
     <label class="field"><span>Kaufwert (investiert) in €${invSrc}</span><input id="sI" inputmode="decimal" value="${f(invPre)}" placeholder="für Gewinn und Verlust"></label>
     ${invNote ? `<div class="tiny" style="color:var(--out);margin:-4px 0 8px">${esc(invNote)}</div>` : ''}${perfBtn}
     ${hint.n && !(hint.calc && !s) && !shot ? `<button class="ghost tiny" data-act="useHint" data-v="${hint.s.toFixed(2)}" style="margin:-4px 0 8px;padding-left:0">${hint.calc ? 'Aus Käufen berechnet' : 'Aus Buchungen übernehmen'}: ${eur0(hint.s)}</button>` : ''}
     <label class="field"><span>Notiz</span><input id="sN" value="${esc(s?.note || '')}" placeholder="optional"></label>
-    ${s?.pos?.length ? `<p class="tiny mute">${s.pos.length} Positionen bleiben gespeichert.</p>` : ''}
+    <div id="posBox"></div>
     <div class="row sfoot" style="justify-content:space-between;flex-wrap:nowrap">${s ? '<button class="ghost" data-act="delSnap">Löschen</button>' : '<button class="ghost" data-act="close">Abbrechen</button>'}<button class="pri" data-act="saveSnap" style="flex:1;max-width:240px">Speichern</button></div>`);
+  const hp0 = sheetHold();
+  UI.editPos = s ? (s.pos || []).map(x => Object.assign({}, x)) : shot ? shot.pos.map(x => withHolding({ n: x.n, isin: '', qty: null, v: x.v, inv: null }, hp0)) : [];
+  posBox();
 }
 function pasteSheet() {
   openSheet(`<h2 style="font-size:20px;margin-bottom:8px">Code von Claude einfügen</h2>
@@ -1031,6 +1095,7 @@ function vMore(v) {
     <p class="small mute" style="margin:0 0 12px">Deine Daten liegen nur auf diesem Handy. Mit „Speichern“ legst du eine Excel-Sicherung in „Downloads“ ab – die kannst du auf den PC kopieren und hier jederzeit wieder öffnen, z. B. auf einem neuen Handy.</p>
     <div class="small" style="margin-bottom:12px">${D.savedAt ? `Zuletzt gespeichert: <b>${esc(fmtStamp(D.savedAt))}</b>` : 'Noch nicht gespeichert.'}${dirty ? ` · <b style="color:var(--acc)">${dirty} ungespeicherte Änderung${dirty > 1 ? 'en' : ''}</b>` : ''}</div>
     <div style="display:grid;gap:8px"><button class="pri" data-act="save">In Excel speichern</button><button data-act="openXls">Excel-Datei öffnen</button></div></section>
+  <section class="card sec" id="lockSec"><h2>App-Sperre</h2><p class="small mute" style="margin:0 0 10px">${lockCfg() ? 'Eingeschaltet. Die App fragt beim Öffnen und nach einer Minute im Hintergrund nach deinem Fingerabdruck.' : 'Beim Öffnen fragt die App nach deinem Fingerabdruck (oder der Handy-PIN). Deine Daten bleiben trotzdem nur auf dem Handy.'}</p><button data-act="${lockCfg() ? 'lockOff' : 'lockOn'}" style="width:100%">${lockCfg() ? 'Sperre ausschalten' : '🔒 Fingerabdruck-Sperre einschalten'}</button></section>
   <section class="card sec"><h2>Aktien-Depot</h2><p class="small mute" style="margin:0 0 10px">${depots().length ? depots().length + (depots().length > 1 ? ' Depots' : ' Depot') + ' · ' + snaps().length + (snaps().length === 1 ? ' Stand' : ' Stände') : 'Noch kein Depot eingetragen.'}</p><button data-act="goDepot" style="width:100%">Depot öffnen</button></section>
   <section class="card sec"><h2>Kontoauszüge (PDF)</h2>
     <p class="small mute" style="margin:0 0 8px">Eingelesene Auszüge werden nur hier in der App auf diesem Handy aufbewahrt – nicht in der Excel-Datei, nirgends sonst.</p>
@@ -1405,6 +1470,7 @@ document.addEventListener('click', e => {
   const tn = e.target.closest('[data-trend]'); if (tn) { UI.trend = tn.dataset.trend === 'all' ? 'all' : +tn.dataset.trend; try { localStorage.setItem('finanzen.trend', JSON.stringify(UI.trend)); } catch (x) { } render(); return; }
   const gm = e.target.closest('[data-gomonth]'); if (gm) { UI.mode = 'month'; UI.month = gm.dataset.gomonth; UI.year = UI.month.slice(0, 4); render(); scrollTo({ top: 0, behavior: 'smooth' }); return; }
   const sn = e.target.closest('[data-snap]'); if (sn) { snapSheet(sn.dataset.snap); return; }
+  const po = e.target.closest('[data-posopen]'); if (po) { UI.posOpen = +po.dataset.posopen; posBox(); return; }
   const md = e.target.closest('[data-mode]'); if (md) { UI.mode = md.dataset.mode; render(); return; }
   const sp = e.target.closest('[data-step]'); if (sp) { const k = +sp.dataset.step; if (UI.mode === 'month') UI.month = addM(UI.month, k); else UI.year = String(+UI.year + k); render(); return; }
   const ac = e.target.closest('[data-acct]'); if (ac) { UI.acct = ac.dataset.acct; render(); return; }
@@ -1421,9 +1487,18 @@ document.addEventListener('click', e => {
   const act = b.dataset.act;
   if (act === 'add') newSheet();
   if (act === 'goDepot') location.hash = 'depot';
+  if (act === 'lockOn') { (async () => { if (!(await lockSupported())) { toast('Dein Handy bietet hier keine Fingerabdruck-Sperre an. Prüf, ob eine Bildschirmsperre eingerichtet ist.'); return; } try { await lockSetup(); await verifyUser(); render(); toast('App-Sperre eingeschaltet'); } catch (e) { localStorage.removeItem(LOCK_KEY); toast('Einrichten abgebrochen'); } })(); }
+  if (act === 'lockOff') { (async () => { try { await verifyUser(); localStorage.removeItem(LOCK_KEY); render(); toast('App-Sperre ausgeschaltet'); } catch (e) { toast('Nicht bestätigt – Sperre bleibt an'); } })(); }
   if (act === 'backHome') location.hash = 'home';
   if (act === 'snapNew') snapSheet(null);
-  if (act === 'shot') { if (!depots().length) { snapSheet(null); toast('Leg zuerst dein Depot an'); return; } $('#shotIn').click(); }
+  if (act === 'posAdd') { (UI.editPos ||= []).push({ n: '', isin: '', qty: null, v: null, inv: null }); UI.posOpen = UI.editPos.length - 1; posBox(); setTimeout(() => $(`[data-posf="n"][data-i="${UI.posOpen}"]`)?.focus(), 50); }
+  if (act === 'posDone') { const x = UI.editPos?.[UI.posOpen]; if (x && !(x.n || '').trim() && x.v == null) UI.editPos.splice(UI.posOpen, 1); else if (x) withHolding(x, sheetHold()); UI.posOpen = null; posBox(); }
+  if (act === 'posDel') { UI.editPos.splice(+b.dataset.i, 1); UI.posOpen = null; posBox(); }
+  if (act === 'posFromHold') { const P = UI.editPos ||= []; for (const h of sheetHold()) if (!P.some(x => samePos(x, h))) P.push({ n: h.n, isin: h.isin, qty: h.qty, v: null, inv: h.inv }); posBox(); toast('Bitte bei diesen Aktien noch den aktuellen Wert eintragen'); }
+  if (act === 'valFromPos') { $('#sV').value = (UI.editPos || []).reduce((a, x) => a + (x.v || 0), 0).toFixed(2).replace('.', ','); posBox(); }
+  if (act === 'invFromPos') { $('#sI').value = (UI.editPos || []).reduce((a, x) => a + (x.inv || 0), 0).toFixed(2).replace('.', ','); toast('Kaufwert übernommen'); }
+  if (act === 'shotMore') { UI.shotAdd = true; $('#shotIn').click(); }
+  if (act === 'shot') { if (!depots().length) { snapSheet(null); toast('Leg zuerst dein Depot an'); return; } UI.shotAdd = false; $('#shotIn').click(); }
   if (act === 'snapPaste') pasteSheet();
   if (act === 'useHint') { $('#sI').value = (+b.dataset.v).toFixed(2).replace('.', ','); }
   if (act === 'saveSnap') {
@@ -1432,16 +1507,17 @@ document.addEventListener('click', e => {
     const val = numDE($('#sV').value); if (val == null) { toast('Bitte den Depotwert eintragen'); return; }
     const inv = $('#sI').value.trim() ? numDE($('#sI').value) : null;
     const old = UI.snap ? (D.depot || []).find(x => x.id === UI.snap) : null, date = $('#sD').value || today();
-    let pos = old?.pos || [];
-    if (UI.shot && UI.shot.pos.length && $('#sPos')?.checked) { const hp = holdings(dep, date).pos; pos = UI.shot.pos.map(x => { const h = matchHolding(x.n, hp); return { n: x.n, isin: h?.isin || '', qty: h ? h.qty : null, v: x.v, inv: h ? h.inv : null }; }); }
+    const bad = (UI.editPos || []).filter(x => (x.n || '').trim() && x.v == null);
+    if (bad.length) { toast('Bei „' + bad[0].n + '“ fehlt noch der Wert'); UI.posOpen = UI.editPos.indexOf(bad[0]); posBox(); return; }
+    const pos = (UI.editPos || []).filter(x => (x.n || '').trim() && x.v != null).map(x => ({ n: x.n.trim(), isin: (x.isin || '').trim().toUpperCase(), qty: x.qty ?? null, v: x.v, inv: x.inv ?? null }));
     upsertSnap({ id: UI.snap || undefined, dep, date, value: val, invested: inv, note: $('#sN').value.trim(), pos });
-    UI.shot = null;
+    UI.shot = null; UI.editPos = null; void old;
     closeSheet(); touch(); toast('Depot-Stand gespeichert – denk ans Excel-Speichern');
   }
   if (act === 'delSnap') { if (confirmKey !== 'snap') { confirmKey = 'snap'; b.textContent = 'Wirklich löschen?'; b.classList.add('pri'); return; } confirmKey = null; D.depot = (D.depot || []).filter(x => x.id !== UI.snap); closeSheet(); touch(); toast('Stand gelöscht'); }
   if (act === 'doPaste') {
     const res = parseDepotCode($('#pT').value); if (!res.out.length) { toast('Kein gültiger Code gefunden'); return; }
-    for (const x of res.out) upsertSnap({ dep: ensureDepot(x.name), date: x.date, value: x.value, invested: x.invested, note: x.note, pos: x.pos });
+    for (const x of res.out) upsertSnap({ dep: ensureDepot(x.name), date: x.date, value: x.value, invested: x.invested, note: x.note, pos: x.pos.length ? x.pos : undefined });
     closeSheet(); touch(res.out.length); toast(res.out.length === 1 ? 'Depot-Stand übernommen' : res.out.length + ' Depot-Stände übernommen');
   }
   if (act === 'delDep') { const id = b.dataset.id; if (confirmKey !== 'dep' + id) { confirmKey = 'dep' + id; b.textContent = 'Wirklich? Alle Stände dieses Depots werden gelöscht'; b.classList.add('pri'); return; } confirmKey = null; D.settings.depots = depots().filter(p => p.id !== id); D.depot = (D.depot || []).filter(s => s.dep !== id); touch(); toast('Depot gelöscht'); }
@@ -1519,7 +1595,7 @@ document.addEventListener('click', e => {
 document.addEventListener('change', e => {
   const t = e.target;
   if (t.id === 'pdfIn') { importPdfs(t.files); t.value = ''; }
-  if (t.id === 'shotIn') { if (t.files[0]) readShot(t.files[0]); t.value = ''; return; }
+  if (t.id === 'shotIn') { if (t.files[0]) readShot(t.files[0], UI.shotAdd && !!$('#posBox')); UI.shotAdd = false; t.value = ''; return; }
   if (t.id === 'xlsIn') { if (t.files[0]) openExcel(t.files[0]); t.value = ''; }
   if (t.id === 'always') UI.always = t.checked;
   if (t.id === 'sDep') { $('#sNewRow').hidden = t.value !== '__new'; return; }
@@ -1535,12 +1611,40 @@ document.addEventListener('change', e => {
     if (JSON.stringify(a[f]) !== JSON.stringify(v)) { a[f] = v; if (f === 'iban' || f === 'coOwners') { const n = reapply(); if (f === 'coOwners' && n) toast(n + (n === 1 ? ' Buchung' : ' Buchungen') + ' als Einlage/Entnahme des Mitinhabers erkannt'); } touch(); } }
 });
 let rT; document.addEventListener('input', e => { if (e.target.id === 'rK') { clearTimeout(rT); rT = setTimeout(() => { const raw = e.target.value.trim().toLowerCase(), el = $('#rPrev'); if (!el) return; if (!raw) { el.textContent = ''; return; } const ibx = raw.replace(/\s/g, '').toUpperCase(); const n = Object.values(D.tx).filter(t => ((t.payee || '') + ' ' + (t.text || '')).toLowerCase().includes(raw) || (ibx.length > 8 && cpIban(t) === ibx)).length; el.textContent = n ? `Passt auf ${n} vorhandene Buchung${n === 1 ? '' : 'en'}` : 'Passt noch auf keine Buchung'; }, 200); } });
+document.addEventListener('input', e => { const t = e.target; if (!t.dataset?.posf || !UI.editPos) return; const x = UI.editPos[+t.dataset.i]; if (!x) return; const k = t.dataset.posf; x[k] = k === 'n' || k === 'isin' ? t.value : (t.value.trim() ? numDE(t.value) : null); });
 document.addEventListener('input', e => { if (e.target.id !== 'pT') return; const res = parseDepotCode(e.target.value), el = $('#pPrev'); if (!el) return;
   el.innerHTML = res.out.map(x => `<div class="in">✓ ${esc(x.name)} · ${fmtDate(x.date)} · <b class="num">${eur(x.value)}</b>${x.invested != null ? ' · investiert ' + eur(x.invested) : ''}${x.pos.length ? ' · ' + x.pos.length + ' Positionen' : ''}</div>`).join('') + res.err.slice(0, 3).map(x => `<div class="out tiny">✕ ${esc(x)}</div>`).join(''); });
 let qT; document.addEventListener('input', e => { if (e.target.id === 'q') { UI.q = e.target.value; clearTimeout(qT); qT = setTimeout(() => { const p = e.target.selectionStart; render(); const q = $('#q'); if (q) { q.focus(); try { q.setSelectionRange(p, p); } catch (x) { } } }, 250); } });
 
 const route = () => { const h = location.hash.slice(1); UI.tab = ['home', 'liste', 'zuordnen', 'mehr', 'reise', 'depot'].includes(h) ? h : 'home'; if (h !== 'liste') { UI.q = ''; } scrollTo(0, 0); render(); };
 addEventListener('hashchange', route);
+
+/* ===== App-Sperre (Fingerabdruck über die Bildschirmsperre des Handys) ===== */
+const LOCK_KEY = 'finanzen.sperre';
+const lockCfg = () => { try { return JSON.parse(localStorage.getItem(LOCK_KEY) || 'null'); } catch (x) { return null; } };
+const b64 = buf => btoa(String.fromCharCode(...new Uint8Array(buf))), unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+async function lockSupported() { try { return !!(window.PublicKeyCredential && await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()); } catch (x) { return false; } }
+async function lockSetup() {
+  const cred = await navigator.credentials.create({ publicKey: { challenge: crypto.getRandomValues(new Uint8Array(32)), rp: { name: 'Finanzen' }, user: { id: crypto.getRandomValues(new Uint8Array(16)), name: 'Finanzen', displayName: 'Finanzen' }, pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }], authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required', residentKey: 'discouraged' }, timeout: 60000 } });
+  localStorage.setItem(LOCK_KEY, JSON.stringify({ id: b64(cred.rawId) }));
+}
+async function verifyUser() { const c = lockCfg(); if (!c) return; await navigator.credentials.get({ publicKey: { challenge: crypto.getRandomValues(new Uint8Array(32)), allowCredentials: [{ type: 'public-key', id: unb64(c.id) }], userVerification: 'required', timeout: 60000 } }); }
+let locked = false, hiddenAt = 0, lockBusy = false;
+function showLock() { if (!lockCfg()) return; locked = true; document.body.classList.add('locked'); $('#lock').hidden = false; closeSheet?.(); $('#lockMsg').textContent = ''; }
+async function tryUnlock() {
+  if (lockBusy) return; lockBusy = true;
+  try { await verifyUser(); locked = false; document.body.classList.remove('locked'); $('#lock').hidden = true; }
+  catch (e) { $('#lockMsg').textContent = 'Nicht entsperrt. Tippe zum Wiederholen.'; }
+  finally { lockBusy = false; }
+}
+$('#unlockBtn').addEventListener('click', tryUnlock);
+let resetStep = 0;
+$('#lockReset').addEventListener('click', async e => {
+  if (!resetStep) { resetStep = 1; e.target.textContent = 'Wirklich? Alles auf diesem Handy wird gelöscht. Deine Excel-Datei bleibt erhalten. Nochmal tippen.'; e.target.classList.add('pri'); return; }
+  try { localStorage.clear(); indexedDB.deleteDatabase('finanzen-pdf'); } catch (x) { } location.reload();
+});
+document.addEventListener('visibilitychange', () => { if (document.hidden) hiddenAt = Date.now(); else if (lockCfg() && !locked && hiddenAt && Date.now() - hiddenAt > 60000) { showLock(); tryUnlock(); } });
+if (lockCfg()) { showLock(); setTimeout(tryUnlock, 300); }
 
 const hot = window.claude?.hot;
 hot?.snapshot(() => ({ mode: UI.mode, month: UI.month, year: UI.year, acct: UI.acct, cat: UI.cat, trip: UI.trip }));
